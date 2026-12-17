@@ -1,0 +1,360 @@
+use std::ptr::null_mut;
+
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, HANDLE, HWND, LPARAM,
+};
+use windows_sys::Win32::Security::{
+    GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, GetPriorityClass, GetProcessAffinityMask, OpenProcess, OpenProcessToken,
+    SetPriorityClass, SetProcessAffinityMask, TerminateProcess, ABOVE_NORMAL_PRIORITY_CLASS,
+    BELOW_NORMAL_PRIORITY_CLASS, HIGH_PRIORITY_CLASS, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_SET_LIMITED_INFORMATION,
+    PROCESS_TERMINATE, REALTIME_PRIORITY_CLASS,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetWindowThreadProcessId, PostMessageW, WM_CLOSE,
+};
+
+use crate::error::AppError;
+use crate::models::{PlatformCapabilities, ProcessActionResult, ProcessPriority};
+
+struct OwnedHandle(HANDLE);
+
+impl OwnedHandle {
+    fn from_raw(raw: HANDLE) -> Option<Self> {
+        if raw.is_null() {
+            None
+        } else {
+            Some(Self(raw))
+        }
+    }
+
+    fn as_raw(&self) -> HANDLE {
+        self.0
+    }
+}
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+pub fn platform_capabilities() -> PlatformCapabilities {
+    PlatformCapabilities {
+        can_set_priority: true,
+        can_set_affinity: true,
+        supports_graceful_close: true,
+        supports_per_process_gpu: true,
+        supports_per_process_network: false,
+        notes: vec![
+            "Protected system processes and services (PPL) require Administrator elevation or kernel protection prevents modification."
+                .to_string(),
+            "Per-process network throughput requires an elevated ETW kernel session and is omitted until enabled."
+                .to_string(),
+        ],
+    }
+}
+
+pub fn is_elevated() -> bool {
+    unsafe {
+        let mut token: HANDLE = null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return false;
+        }
+        let Some(_token_guard) = OwnedHandle::from_raw(token) else {
+            return false;
+        };
+
+        let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut ret_len: u32 = 0;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            (&mut elevation as *mut TOKEN_ELEVATION).cast(),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret_len,
+        );
+        ok != 0 && elevation.TokenIsElevated != 0
+    }
+}
+
+pub fn get_process_priority(pid: u32) -> Option<ProcessPriority> {
+    if pid == 0 || pid == 4 {
+        return None;
+    }
+
+    unsafe {
+        let handle = OwnedHandle::from_raw(OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION,
+            0,
+            pid,
+        ))?;
+        let raw_class = GetPriorityClass(handle.as_raw());
+        match raw_class {
+            IDLE_PRIORITY_CLASS => Some(ProcessPriority::Idle),
+            BELOW_NORMAL_PRIORITY_CLASS => Some(ProcessPriority::BelowNormal),
+            NORMAL_PRIORITY_CLASS => Some(ProcessPriority::Normal),
+            ABOVE_NORMAL_PRIORITY_CLASS => Some(ProcessPriority::AboveNormal),
+            HIGH_PRIORITY_CLASS => Some(ProcessPriority::High),
+            REALTIME_PRIORITY_CLASS => Some(ProcessPriority::Realtime),
+            _ => None,
+        }
+    }
+}
+
+pub fn set_process_priority(
+    pid: u32,
+    priority: ProcessPriority,
+) -> Result<ProcessActionResult, AppError> {
+    if !priority.is_user_settable() {
+        return Err(AppError::InvalidInput {
+            message: "Realtime priority is blocked to prevent starving critical Windows input and kernel threads."
+                .to_string(),
+        });
+    }
+
+    if pid == 0 || pid == 4 {
+        return Err(AppError::ProtectedProcess {
+            pid,
+            reason: "Windows System Idle / System kernel process cannot be modified.".to_string(),
+        });
+    }
+
+    let class_flag = match priority {
+        ProcessPriority::Idle => IDLE_PRIORITY_CLASS,
+        ProcessPriority::BelowNormal => BELOW_NORMAL_PRIORITY_CLASS,
+        ProcessPriority::Normal => NORMAL_PRIORITY_CLASS,
+        ProcessPriority::AboveNormal => ABOVE_NORMAL_PRIORITY_CLASS,
+        ProcessPriority::High => HIGH_PRIORITY_CLASS,
+        ProcessPriority::Realtime => unreachable!(),
+    };
+
+    unsafe {
+        let mut raw = OpenProcess(PROCESS_SET_INFORMATION, 0, pid);
+        if raw.is_null() {
+            let err = GetLastError();
+            if err == ERROR_ACCESS_DENIED {
+                // Standard users can still lower/restore some priorities with limited info rights.
+                raw = OpenProcess(PROCESS_SET_LIMITED_INFORMATION, 0, pid);
+            }
+        }
+
+        let Some(handle) = OwnedHandle::from_raw(raw) else {
+            return Err(map_win32_error(pid, "adjust priority of"));
+        };
+
+        if SetPriorityClass(handle.as_raw(), class_flag) == 0 {
+            return Err(map_win32_error(pid, "adjust priority of"));
+        }
+    }
+
+    Ok(ProcessActionResult {
+        pid,
+        action: "set_priority".to_string(),
+        message: format!("Priority for PID {pid} updated to {}.", priority.label()),
+        new_priority: Some(priority),
+    })
+}
+
+pub fn get_process_affinity(pid: u32) -> Option<(u64, u64)> {
+    if pid == 0 || pid == 4 {
+        return None;
+    }
+
+    unsafe {
+        let handle = OwnedHandle::from_raw(OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION,
+            0,
+            pid,
+        ))?;
+        let mut process_mask: usize = 0;
+        let mut system_mask: usize = 0;
+        if GetProcessAffinityMask(handle.as_raw(), &mut process_mask, &mut system_mask) == 0 {
+            return None;
+        }
+        Some((process_mask as u64, system_mask as u64))
+    }
+}
+
+pub fn set_process_affinity(pid: u32, affinity_mask: u64) -> Result<ProcessActionResult, AppError> {
+    if pid == 0 || pid == 4 {
+        return Err(AppError::ProtectedProcess {
+            pid,
+            reason: "Windows System Idle / System kernel process affinity cannot be modified."
+                .to_string(),
+        });
+    }
+    if affinity_mask == 0 {
+        return Err(AppError::InvalidInput {
+            message: "CPU affinity mask must include at least one logical core.".to_string(),
+        });
+    }
+
+    unsafe {
+        let raw = OpenProcess(
+            PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION,
+            0,
+            pid,
+        );
+        let Some(handle) = OwnedHandle::from_raw(raw) else {
+            return Err(map_win32_error(pid, "set CPU affinity for"));
+        };
+
+        let mut _cur_mask: usize = 0;
+        let mut system_mask: usize = 0;
+        if GetProcessAffinityMask(handle.as_raw(), &mut _cur_mask, &mut system_mask) == 0 {
+            return Err(map_win32_error(pid, "query CPU affinity for"));
+        }
+
+        let effective_mask = (affinity_mask as usize) & system_mask;
+        if effective_mask == 0 {
+            return Err(AppError::InvalidInput {
+                message: format!(
+                    "Requested affinity mask 0x{affinity_mask:X} has no cores available in system processor group mask 0x{system_mask:X}."
+                ),
+            });
+        }
+
+        if SetProcessAffinityMask(handle.as_raw(), effective_mask) == 0 {
+            return Err(map_win32_error(pid, "set CPU affinity for"));
+        }
+
+        Ok(ProcessActionResult {
+            pid,
+            action: "set_affinity".to_string(),
+            message: format!(
+                "CPU affinity for PID {pid} updated to mask 0x{effective_mask:X}."
+            ),
+            new_priority: None,
+        })
+    }
+}
+
+struct WindowSearch {
+    target_pid: u32,
+    windows: Vec<HWND>,
+}
+
+unsafe extern "system" fn collect_windows_for_pid(hwnd: HWND, lparam: LPARAM) -> i32 {
+    let search = &mut *(lparam as *mut WindowSearch);
+    let mut window_pid: u32 = 0;
+    GetWindowThreadProcessId(hwnd, &mut window_pid);
+    if window_pid == search.target_pid {
+        search.windows.push(hwnd);
+    }
+    1
+}
+
+pub fn terminate_process(pid: u32, force: bool) -> Result<ProcessActionResult, AppError> {
+    if pid == 0 || pid == 4 {
+        return Err(AppError::ProtectedProcess {
+            pid,
+            reason: "Windows System Idle / System kernel process cannot be terminated.".to_string(),
+        });
+    }
+
+    if pid == std::process::id() {
+        return Err(AppError::ProtectedProcess {
+            pid,
+            reason: "Better Task Manager cannot terminate its own process from inside the app."
+                .to_string(),
+        });
+    }
+
+    if !force {
+        let mut search = WindowSearch {
+            target_pid: pid,
+            windows: Vec::new(),
+        };
+        unsafe {
+            EnumWindows(
+                Some(collect_windows_for_pid),
+                (&mut search as *mut WindowSearch) as LPARAM,
+            );
+        }
+
+        if !search.windows.is_empty() {
+            let mut posted = 0usize;
+            let mut access_denied = false;
+            for hwnd in search.windows {
+                unsafe {
+                    if PostMessageW(hwnd, WM_CLOSE, 0, 0) != 0 {
+                        posted += 1;
+                    } else if GetLastError() == ERROR_ACCESS_DENIED {
+                        access_denied = true;
+                    }
+                }
+            }
+
+            if posted > 0 {
+                return Ok(ProcessActionResult {
+                    pid,
+                    action: "graceful_close".to_string(),
+                    message: format!(
+                        "Sent WM_CLOSE to {posted} top-level window(s) of PID {pid}. Unsaved work dialogs may appear."
+                    ),
+                    new_priority: None,
+                });
+            }
+
+            if access_denied {
+                return Err(AppError::PermissionDenied {
+                    message: format!(
+                        "Access denied sending close signal to elevated window of PID {pid}."
+                    ),
+                    hint: "Windows UIPI blocks lower-privilege apps from messaging elevated windows. Run Better Task Manager as Administrator."
+                        .to_string(),
+                });
+            }
+        }
+    }
+
+    unsafe {
+        let raw = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        let Some(handle) = OwnedHandle::from_raw(raw) else {
+            return Err(map_win32_error(pid, "terminate"));
+        };
+
+        if TerminateProcess(handle.as_raw(), 1) == 0 {
+            return Err(map_win32_error(pid, "terminate"));
+        }
+    }
+
+    let message = if force {
+        format!("Force terminated PID {pid} via TerminateProcess.")
+    } else {
+        format!(
+            "No top-level window found for PID {pid}; requested process termination via TerminateProcess."
+        )
+    };
+
+    Ok(ProcessActionResult {
+        pid,
+        action: if force { "force_kill" } else { "terminate" }.to_string(),
+        message,
+        new_priority: None,
+    })
+}
+
+fn map_win32_error(pid: u32, verb: &str) -> AppError {
+    let code = unsafe { GetLastError() };
+    match code {
+        ERROR_ACCESS_DENIED => AppError::PermissionDenied {
+            message: format!("Windows denied permission to {verb} PID {pid} (Error 5: Access Denied)."),
+            hint: "This process runs elevated, as a system service, or under Protected Process Light (PPL). Run Better Task Manager as Administrator to manage non-PPL elevated processes."
+                .to_string(),
+        },
+        ERROR_INVALID_PARAMETER => AppError::ProcessNotFound { pid },
+        other => AppError::OsError {
+            message: format!("Failed to {verb} PID {pid} (Win32 error {other})."),
+            code: Some(other as i32),
+        },
+    }
+}

@@ -1,0 +1,334 @@
+export type ActiveTab =
+  | "overview"
+  | "processes"
+  | "disk"
+  | "profiles"
+  | "settings";
+
+export type ProcessPriority =
+  | "idle"
+  | "below_normal"
+  | "normal"
+  | "above_normal"
+  | "high"
+  | "realtime";
+
+export type MatchMode = "exact" | "substring" | "regex";
+export type ThemePreference = "dark" | "light" | "system";
+export type ProcessViewMode = "flat" | "tree";
+
+export interface PlatformCapabilities {
+  canSetPriority: boolean;
+  canSetAffinity: boolean;
+  supportsGracefulClose: boolean;
+  supportsPerProcessGpu: boolean;
+  supportsPerProcessNetwork: boolean;
+  notes: string[];
+}
+
+export interface HostInfo {
+  hostname: string;
+  osName: string;
+  osVersion: string;
+  kernelVersion: string;
+  arch: string;
+  cpuBrand: string;
+  physicalCores: number;
+  logicalCores: number;
+  isElevated: boolean;
+  currentPid: number;
+  configPath: string;
+  capabilities: PlatformCapabilities;
+}
+
+export interface CoreUsage {
+  id: number;
+  name: string;
+  usagePercent: number;
+  frequencyMhz: number;
+}
+
+export interface CpuOverview {
+  totalUsagePercent: number;
+  brand: string;
+  physicalCores: number;
+  logicalCores: number;
+  frequencyMhz: number;
+  perCore: CoreUsage[];
+}
+
+export interface MemoryOverview {
+  totalBytes: number;
+  usedBytes: number;
+  availableBytes: number;
+  freeBytes: number;
+  usagePercent: number;
+  swapTotalBytes: number;
+  swapUsedBytes: number;
+  swapUsagePercent: number;
+}
+
+export interface VolumeInfo {
+  name: string;
+  mountPoint: string;
+  fileSystem: string;
+  kind: string;
+  totalBytes: number;
+  availableBytes: number;
+  usedBytes: number;
+  usagePercent: number;
+  isRemovable: boolean;
+  readBytesPerSec: number;
+  writeBytesPerSec: number;
+}
+
+export interface DiskIoOverview {
+  totalReadBytesPerSec: number;
+  totalWriteBytesPerSec: number;
+  volumes: VolumeInfo[];
+}
+
+export interface NetworkInterfaceStats {
+  name: string;
+  rxBytesPerSec: number;
+  txBytesPerSec: number;
+  totalRxBytes: number;
+  totalTxBytes: number;
+}
+
+export interface NetworkOverview {
+  totalRxBytesPerSec: number;
+  totalTxBytesPerSec: number;
+  interfaces: NetworkInterfaceStats[];
+}
+
+export interface GpuInfo {
+  name: string;
+  vendor: string;
+  usagePercent: number | null;
+  usedMemoryBytes: number | null;
+  totalMemoryBytes: number | null;
+}
+
+export interface SystemOverview {
+  timestampMs: number;
+  uptimeSecs: number;
+  processCount: number;
+  cpu: CpuOverview;
+  memory: MemoryOverview;
+  disk: DiskIoOverview;
+  network: NetworkOverview;
+  gpus: GpuInfo[];
+}
+
+export interface ProcessSummary {
+  pid: number;
+  parentPid: number | null;
+  name: string;
+  exePath: string | null;
+  status: string;
+  cpuPercent: number;
+  memoryBytes: number;
+  memoryPercent: number;
+  diskReadBytesPerSec: number;
+  diskWriteBytesPerSec: number;
+  networkBytesPerSec: number | null;
+  gpuPercent: number | null;
+  gpuMemoryBytes: number | null;
+  user: string | null;
+  priority: ProcessPriority | null;
+  runTimeSecs: number;
+}
+
+export interface TelemetrySnapshot {
+  system: SystemOverview;
+  processes: ProcessSummary[];
+}
+
+export interface ProcessDetails {
+  summary: ProcessSummary;
+  cmd: string[];
+  cwd: string | null;
+  virtualMemoryBytes: number;
+  totalReadBytes: number;
+  totalWrittenBytes: number;
+  startTimeEpochSecs: number;
+  affinityMask: number | null;
+  systemAffinityMask: number | null;
+  childPids: number[];
+}
+
+export interface ProcessActionResult {
+  pid: number;
+  action: string;
+  message: string;
+  newPriority: ProcessPriority | null;
+}
+
+export interface PerformanceProfile {
+  id: string;
+  name: string;
+  enabled: boolean;
+  pattern: string;
+  matchMode: MatchMode;
+  caseSensitive: boolean;
+  priority: ProcessPriority | null;
+  affinityMask: number | null;
+  notes: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ProfileEnforcementEntry {
+  timestampMs: number;
+  profileId: string;
+  profileName: string;
+  pid: number;
+  processName: string;
+  appliedPriority: ProcessPriority | null;
+  appliedAffinityMask: number | null;
+  success: boolean;
+  message: string;
+}
+
+export interface ProfileRunSummary {
+  timestampMs: number;
+  scannedProcesses: number;
+  matchedProcesses: number;
+  appliedCount: number;
+  alreadyCompliantCount: number;
+  failedCount: number;
+  entries: ProfileEnforcementEntry[];
+}
+
+export interface ProfileWatcherStatus {
+  enabled: boolean;
+  pollIntervalMs: number;
+  lastRunAtMs: number | null;
+  totalApplied: number;
+  recentLogs: ProfileEnforcementEntry[];
+}
+
+export type DiskScanState = "running" | "completed" | "cancelled" | "failed";
+
+export interface DiskScanProgress {
+  scanId: string;
+  rootPath: string;
+  state: DiskScanState;
+  scannedFiles: number;
+  scannedDirs: number;
+  scannedBytes: number;
+  errorCount: number;
+  currentPath: string;
+  elapsedMs: number;
+  errorMessage: string | null;
+}
+
+export interface DiskBreadcrumb {
+  name: string;
+  path: string;
+}
+
+export interface DiskTreeNode {
+  name: string;
+  path: string;
+  sizeBytes: number;
+  isDir: boolean;
+  fileCount: number;
+  dirCount: number;
+  modifiedEpochSecs: number | null;
+  extension: string | null;
+  isAggregated: boolean;
+  children: DiskTreeNode[];
+}
+
+export interface DiskSubtreeResponse {
+  scanId: string;
+  rootPath: string;
+  currentPath: string;
+  breadcrumbs: DiskBreadcrumb[];
+  node: DiskTreeNode;
+  totalDirectChildren: number;
+}
+
+export interface CleanupRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  targetPath: string;
+  recursive: boolean;
+  extensions: string[];
+  minAgeDays: number | null;
+  minSizeBytes: number | null;
+  useTrash: boolean;
+  skipLocked: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CleanupMatchItem {
+  path: string;
+  sizeBytes: number;
+  modifiedEpochSecs: number;
+  extension: string | null;
+}
+
+export interface CleanupDryRunResult {
+  ruleId: string;
+  ruleName: string;
+  dryRunToken: string;
+  scannedFiles: number;
+  matchedFiles: number;
+  totalReclaimableBytes: number;
+  skippedEntries: number;
+  truncated: boolean;
+  matches: CleanupMatchItem[];
+}
+
+export interface CleanupFailureItem {
+  path: string;
+  reason: string;
+}
+
+export interface CleanupExecutionResult {
+  ruleId: string;
+  ruleName: string;
+  deletedCount: number;
+  reclaimedBytes: number;
+  usedTrash: boolean;
+  skippedLockedCount: number;
+  failedItems: CleanupFailureItem[];
+}
+
+export interface AppSettings {
+  refreshIntervalMs: number;
+  theme: ThemePreference;
+  defaultProcessView: ProcessViewMode;
+  confirmBeforeKill: boolean;
+  profilePollIntervalMs: number;
+}
+
+export interface AppConfig {
+  schemaVersion: number;
+  settings: AppSettings;
+  performanceProfiles: PerformanceProfile[];
+  cleanupRules: CleanupRule[];
+}
+
+export interface StructuredAppError {
+  code: string;
+  message: string;
+  hint?: string | null;
+  isPermissionDenied?: boolean;
+}
+
+export interface HistoryPoint {
+  timestampMs: number;
+  cpuPercent: number;
+  memoryPercent: number;
+  diskReadBps: number;
+  diskWriteBps: number;
+  netRxBps: number;
+  netTxBps: number;
+  gpuPercent: number | null;
+}

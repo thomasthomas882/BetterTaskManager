@@ -1,0 +1,1397 @@
+import { invoke } from "@tauri-apps/api/core";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { priorityLabel } from "./format";
+import type {
+  AppConfig,
+  AppSettings,
+  CleanupDryRunResult,
+  CleanupExecutionResult,
+  CleanupFailureItem,
+  CleanupMatchItem,
+  CleanupRule,
+  DiskBreadcrumb,
+  DiskScanProgress,
+  DiskSubtreeResponse,
+  DiskTreeNode,
+  HostInfo,
+  PerformanceProfile,
+  ProcessActionResult,
+  ProcessDetails,
+  ProcessPriority,
+  ProcessSummary,
+  ProfileEnforcementEntry,
+  ProfileRunSummary,
+  ProfileWatcherStatus,
+  StructuredAppError,
+  TelemetrySnapshot,
+} from "../types/models";
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export async function pickDirectory(defaultPath?: string): Promise<string | null> {
+  if (isTauriRuntime()) {
+    const selected = await openDialog({
+      directory: true,
+      multiple: false,
+      defaultPath,
+      title: "Select Folder to Scan",
+    });
+    return typeof selected === "string" ? selected : null;
+  }
+  return "C:\\Users\\emily";
+}
+
+// ---------------------------------------------------------------------------
+// Realistic browser-preview simulation (used ONLY when opened outside Tauri)
+// ---------------------------------------------------------------------------
+
+interface DemoProcState {
+  pid: number;
+  parentPid: number | null;
+  name: string;
+  exePath: string;
+  status: string;
+  baseCpu: number;
+  baseMemMb: number;
+  baseDiskRead: number;
+  baseDiskWrite: number;
+  gpuPercent: number | null;
+  gpuMemMb: number | null;
+  user: string;
+  priority: ProcessPriority;
+  protectedReason?: string;
+  requiresElevation?: boolean;
+  cmd: string[];
+  cwd: string;
+  affinityMask: number;
+  runTimeOffset: number;
+}
+
+const DEMO_START_MS = Date.now() - 4_320_000;
+let demoTick = 0;
+
+let demoConfig: AppConfig = {
+  schemaVersion: 1,
+  settings: {
+    refreshIntervalMs: 1500,
+    theme: "dark",
+    defaultProcessView: "flat",
+    confirmBeforeKill: true,
+    profilePollIntervalMs: 5000,
+  },
+  performanceProfiles: [
+    {
+      id: "demo-prof-1",
+      name: "Keep rust-analyzer snappy",
+      enabled: true,
+      pattern: "rust-analyzer",
+      matchMode: "substring",
+      caseSensitive: false,
+      priority: "below_normal",
+      affinityMask: 0x0fff,
+      notes: "Limit indexer to 12 threads so UI remains smooth during big builds.",
+      createdAt: DEMO_START_MS,
+      updatedAt: DEMO_START_MS,
+    },
+  ],
+  cleanupRules: [
+    {
+      id: "demo-rule-1",
+      name: "Windows User Temp & Logs",
+      enabled: true,
+      targetPath: "C:\\Users\\emily\\AppData\\Local\\Temp",
+      recursive: true,
+      extensions: ["tmp", "log", "dmp"],
+      minAgeDays: 7,
+      minSizeBytes: 1024 * 1024,
+      useTrash: true,
+      skipLocked: true,
+      createdAt: DEMO_START_MS,
+      updatedAt: DEMO_START_MS,
+    },
+  ],
+};
+
+let demoProcesses: DemoProcState[] = [
+  {
+    pid: 4,
+    parentPid: 0,
+    name: "System",
+    exePath: "C:\\Windows\\System32\\ntoskrnl.exe",
+    status: "Running",
+    baseCpu: 0.9,
+    baseMemMb: 184,
+    baseDiskRead: 320_000,
+    baseDiskWrite: 640_000,
+    gpuPercent: null,
+    gpuMemMb: null,
+    user: "NT AUTHORITY\\SYSTEM",
+    priority: "high",
+    protectedReason: "Windows System kernel process cannot be terminated or modified.",
+    cmd: ["System"],
+    cwd: "C:\\Windows\\System32",
+    affinityMask: 0xffff,
+    runTimeOffset: 18400,
+  },
+  {
+    pid: 684,
+    parentPid: 4,
+    name: "services.exe",
+    exePath: "C:\\Windows\\System32\\services.exe",
+    status: "Sleeping",
+    baseCpu: 0.2,
+    baseMemMb: 28,
+    baseDiskRead: 12_000,
+    baseDiskWrite: 4_000,
+    gpuPercent: null,
+    gpuMemMb: null,
+    user: "NT AUTHORITY\\SYSTEM",
+    priority: "normal",
+    requiresElevation: true,
+    cmd: ["C:\\Windows\\system32\\services.exe"],
+    cwd: "C:\\Windows\\System32",
+    affinityMask: 0xffff,
+    runTimeOffset: 18390,
+  },
+  {
+    pid: 2412,
+    parentPid: 684,
+    name: "MsMpEng.exe",
+    exePath: "C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\MsMpEng.exe",
+    status: "Running",
+    baseCpu: 2.1,
+    baseMemMb: 412,
+    baseDiskRead: 2_800_000,
+    baseDiskWrite: 110_000,
+    gpuPercent: null,
+    gpuMemMb: null,
+    user: "NT AUTHORITY\\SYSTEM",
+    priority: "normal",
+    protectedReason:
+      "Windows denied permission (Error 5: Access Denied). Protected Process Light (PPL) security services cannot be modified without kernel-level protection bypass.",
+    requiresElevation: true,
+    cmd: ['"C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\MsMpEng.exe"'],
+    cwd: "C:\\Windows\\System32",
+    affinityMask: 0xffff,
+    runTimeOffset: 18350,
+  },
+  {
+    pid: 4120,
+    parentPid: 4,
+    name: "explorer.exe",
+    exePath: "C:\\Windows\\explorer.exe",
+    status: "Running",
+    baseCpu: 1.4,
+    baseMemMb: 245,
+    baseDiskRead: 95_000,
+    baseDiskWrite: 24_000,
+    gpuPercent: 2.3,
+    gpuMemMb: 180,
+    user: "DESKTOP-DEV\\emily",
+    priority: "normal",
+    cmd: ["C:\\Windows\\Explorer.EXE"],
+    cwd: "C:\\Windows",
+    affinityMask: 0xffff,
+    runTimeOffset: 17900,
+  },
+  {
+    pid: 8812,
+    parentPid: 4120,
+    name: "Code.exe",
+    exePath: "C:\\Users\\emily\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe",
+    status: "Running",
+    baseCpu: 6.4,
+    baseMemMb: 920,
+    baseDiskRead: 640_000,
+    baseDiskWrite: 210_000,
+    gpuPercent: 4.8,
+    gpuMemMb: 340,
+    user: "DESKTOP-DEV\\emily",
+    priority: "normal",
+    cmd: ["C:\\Users\\emily\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe"],
+    cwd: "D:\\Projects\\BetterTaskManager",
+    affinityMask: 0xffff,
+    runTimeOffset: 9420,
+  },
+  {
+    pid: 8944,
+    parentPid: 8812,
+    name: "rust-analyzer.exe",
+    exePath:
+      "C:\\Users\\emily\\.vscode\\extensions\\rust-lang.rust-analyzer\\server\\rust-analyzer.exe",
+    status: "Running",
+    baseCpu: 14.2,
+    baseMemMb: 1640,
+    baseDiskRead: 1_250_000,
+    baseDiskWrite: 45_000,
+    gpuPercent: null,
+    gpuMemMb: null,
+    user: "DESKTOP-DEV\\emily",
+    priority: "below_normal",
+    cmd: ["rust-analyzer.exe"],
+    cwd: "D:\\Projects\\BetterTaskManager",
+    affinityMask: 0x0fff,
+    runTimeOffset: 9380,
+  },
+  {
+    pid: 9016,
+    parentPid: 8812,
+    name: "node.exe",
+    exePath: "C:\\Program Files\\nodejs\\node.exe",
+    status: "Running",
+    baseCpu: 3.1,
+    baseMemMb: 380,
+    baseDiskRead: 140_000,
+    baseDiskWrite: 85_000,
+    gpuPercent: null,
+    gpuMemMb: null,
+    user: "DESKTOP-DEV\\emily",
+    priority: "normal",
+    cmd: ["node.exe", "vite", "--port", "1420"],
+    cwd: "D:\\Projects\\BetterTaskManager",
+    affinityMask: 0xffff,
+    runTimeOffset: 5120,
+  },
+  {
+    pid: 10240,
+    parentPid: 4120,
+    name: "chrome.exe",
+    exePath: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    status: "Running",
+    baseCpu: 5.8,
+    baseMemMb: 1180,
+    baseDiskRead: 420_000,
+    baseDiskWrite: 580_000,
+    gpuPercent: 9.2,
+    gpuMemMb: 520,
+    user: "DESKTOP-DEV\\emily",
+    priority: "normal",
+    cmd: ["chrome.exe", "--profile-directory=Default"],
+    cwd: "C:\\Program Files\\Google\\Chrome\\Application",
+    affinityMask: 0xffff,
+    runTimeOffset: 11200,
+  },
+  {
+    pid: 10312,
+    parentPid: 10240,
+    name: "chrome.exe (GPU)",
+    exePath: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    status: "Running",
+    baseCpu: 3.7,
+    baseMemMb: 460,
+    baseDiskRead: 42_000,
+    baseDiskWrite: 15_000,
+    gpuPercent: 14.5,
+    gpuMemMb: 690,
+    user: "DESKTOP-DEV\\emily",
+    priority: "above_normal",
+    cmd: ["chrome.exe", "--type=gpu-process"],
+    cwd: "C:\\Program Files\\Google\\Chrome\\Application",
+    affinityMask: 0xffff,
+    runTimeOffset: 11190,
+  },
+  {
+    pid: 10408,
+    parentPid: 10240,
+    name: "chrome.exe (Tab)",
+    exePath: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    status: "Sleeping",
+    baseCpu: 1.9,
+    baseMemMb: 620,
+    baseDiskRead: 18_000,
+    baseDiskWrite: 32_000,
+    gpuPercent: 1.2,
+    gpuMemMb: 95,
+    user: "DESKTOP-DEV\\emily",
+    priority: "normal",
+    cmd: ["chrome.exe", "--type=renderer"],
+    cwd: "C:\\Program Files\\Google\\Chrome\\Application",
+    affinityMask: 0xffff,
+    runTimeOffset: 7600,
+  },
+  {
+    pid: 11880,
+    parentPid: 4120,
+    name: "better-task-manager.exe",
+    exePath: "D:\\Projects\\BetterTaskManager\\src-tauri\\target\\debug\\better-task-manager.exe",
+    status: "Running",
+    baseCpu: 0.7,
+    baseMemMb: 84,
+    baseDiskRead: 8_000,
+    baseDiskWrite: 2_000,
+    gpuPercent: 0.8,
+    gpuMemMb: 48,
+    user: "DESKTOP-DEV\\emily",
+    priority: "above_normal",
+    cmd: ["better-task-manager.exe"],
+    cwd: "D:\\Projects\\BetterTaskManager",
+    affinityMask: 0xffff,
+    runTimeOffset: 620,
+  },
+  {
+    pid: 12450,
+    parentPid: 4120,
+    name: "steam.exe",
+    exePath: "C:\\Program Files (x86)\\Steam\\steam.exe",
+    status: "Sleeping",
+    baseCpu: 0.6,
+    baseMemMb: 310,
+    baseDiskRead: 75_000,
+    baseDiskWrite: 12_000,
+    gpuPercent: 0.4,
+    gpuMemMb: 64,
+    user: "DESKTOP-DEV\\emily",
+    priority: "normal",
+    cmd: ["steam.exe", "-silent"],
+    cwd: "C:\\Program Files (x86)\\Steam",
+    affinityMask: 0xffff,
+    runTimeOffset: 14100,
+  },
+];
+
+// Demo disk tree for Phase 3 browser preview
+const NOW_SECS = Math.floor(Date.now() / 1000);
+const DAY_SECS = 86_400;
+
+function makeFileNode(
+  name: string,
+  parentPath: string,
+  sizeBytes: number,
+  ageDays: number
+): DiskTreeNode {
+  const sep = parentPath.endsWith("\\") ? "" : "\\";
+  const path = `${parentPath}${sep}${name}`;
+  const dotIdx = name.lastIndexOf(".");
+  const extension = dotIdx > 0 ? name.slice(dotIdx + 1).toLowerCase() : null;
+  return {
+    name,
+    path,
+    sizeBytes,
+    isDir: false,
+    fileCount: 1,
+    dirCount: 0,
+    modifiedEpochSecs: NOW_SECS - ageDays * DAY_SECS,
+    extension,
+    isAggregated: false,
+    children: [],
+  };
+}
+
+function makeDirNode(
+  name: string,
+  path: string,
+  children: DiskTreeNode[]
+): DiskTreeNode {
+  const sorted = children.slice().sort((a, b) => b.sizeBytes - a.sizeBytes);
+  return {
+    name,
+    path,
+    sizeBytes: sorted.reduce((acc, c) => acc + c.sizeBytes, 0),
+    isDir: true,
+    fileCount: sorted.reduce((acc, c) => acc + c.fileCount, 0),
+    dirCount: sorted.reduce((acc, c) => acc + c.dirCount + (c.isDir ? 1 : 0), 0),
+    modifiedEpochSecs: NOW_SECS - DAY_SECS,
+    extension: null,
+    isAggregated: false,
+    children: sorted,
+  };
+}
+
+let demoDiskRoot: DiskTreeNode = makeDirNode("C:\\", "C:\\", [
+  makeDirNode("Users", "C:\\Users", [
+    makeDirNode("emily", "C:\\Users\\emily", [
+      makeDirNode("Downloads", "C:\\Users\\emily\\Downloads", [
+        makeFileNode("Win11_24H2_English_x64.iso", "C:\\Users\\emily\\Downloads", 5_840_000_000, 19),
+        makeFileNode("obs-studio-recording-4k.mkv", "C:\\Users\\emily\\Downloads", 3_920_000_000, 5),
+        makeFileNode("blender-4.3-windows-x64.zip", "C:\\Users\\emily\\Downloads", 412_000_000, 28),
+        makeFileNode("nvidia-driver-566.36.exe", "C:\\Users\\emily\\Downloads", 745_000_000, 14),
+        makeFileNode("old-installer-cache.tmp", "C:\\Users\\emily\\Downloads", 285_000_000, 42),
+      ]),
+      makeDirNode("AppData", "C:\\Users\\emily\\AppData", [
+        makeDirNode("Local", "C:\\Users\\emily\\AppData\\Local", [
+          makeDirNode("Temp", "C:\\Users\\emily\\AppData\\Local\\Temp", [
+            makeFileNode("crash_dump_2026_11.dmp", "C:\\Users\\emily\\AppData\\Local\\Temp", 1_420_000_000, 31),
+            makeFileNode("shader_build_cache.tmp", "C:\\Users\\emily\\AppData\\Local\\Temp", 890_000_000, 18),
+            makeFileNode("vite_bundle_trace.log", "C:\\Users\\emily\\AppData\\Local\\Temp", 310_000_000, 12),
+            makeFileNode("debug_session.lock.tmp", "C:\\Users\\emily\\AppData\\Local\\Temp", 64_000_000, 9),
+          ]),
+          makeDirNode("Google", "C:\\Users\\emily\\AppData\\Local\\Google", [
+            makeFileNode("User Data Cache.pak", "C:\\Users\\emily\\AppData\\Local\\Google", 1_940_000_000, 2),
+          ]),
+        ]),
+      ]),
+      makeDirNode("Videos", "C:\\Users\\emily\\Videos", [
+        makeFileNode("gameplay_capture_01.mp4", "C:\\Users\\emily\\Videos", 8_600_000_000, 9),
+        makeFileNode("screen_demo_final.mp4", "C:\\Users\\emily\\Videos", 2_450_000_000, 3),
+      ]),
+      makeDirNode("Projects", "C:\\Users\\emily\\Projects", [
+        makeDirNode("BetterTaskManager", "C:\\Users\\emily\\Projects\\BetterTaskManager", [
+          makeFileNode("target_debug_artifacts.rlib", "C:\\Users\\emily\\Projects\\BetterTaskManager", 2_180_000_000, 1),
+          makeFileNode("node_modules_bundle.tar", "C:\\Users\\emily\\Projects\\BetterTaskManager", 480_000_000, 4),
+        ]),
+      ]),
+    ]),
+  ]),
+  makeDirNode("Games", "C:\\Games", [
+    makeDirNode("SteamLibrary", "C:\\Games\\SteamLibrary", [
+      makeFileNode("cyber_arena_assets.pak", "C:\\Games\\SteamLibrary", 24_500_000_000, 25),
+      makeFileNode("texture_pack_hd.bin", "C:\\Games\\SteamLibrary", 14_200_000_000, 25),
+    ]),
+  ]),
+  makeDirNode("Windows", "C:\\Windows", [
+    makeFileNode("WinSxS_ComponentStore.sys", "C:\\Windows", 11_800_000_000, 90),
+    makeFileNode("System32_Core.dll", "C:\\Windows", 6_400_000_000, 90),
+  ]),
+]);
+
+interface DemoScan {
+  scanId: string;
+  rootPath: string;
+  startedAt: number;
+  cancelled: boolean;
+}
+
+const demoScans = new Map<string, DemoScan>();
+const demoDryRuns = new Map<
+  string,
+  { rule: CleanupRule; matches: CleanupMatchItem[] }
+>();
+
+let demoWatcherEnabled = true;
+let demoWatcherLastRun: number | null = null;
+let demoWatcherTotalApplied = 0;
+let demoWatcherLogs: ProfileEnforcementEntry[] = [];
+
+function recomputeNode(node: DiskTreeNode): DiskTreeNode {
+  if (!node.isDir) return node;
+  const children = node.children.map(recomputeNode).sort((a, b) => b.sizeBytes - a.sizeBytes);
+  return {
+    ...node,
+    children,
+    sizeBytes: children.reduce((acc, c) => acc + c.sizeBytes, 0),
+    fileCount: children.reduce((acc, c) => acc + c.fileCount, 0),
+    dirCount: children.reduce((acc, c) => acc + c.dirCount + (c.isDir ? 1 : 0), 0),
+  };
+}
+
+function findDemoNodeWithBreadcrumbs(
+  node: DiskTreeNode,
+  targetPath: string,
+  breadcrumbs: DiskBreadcrumb[]
+): DiskTreeNode | null {
+  const norm = (s: string) => s.replace(/[\\/]+$/, "").toLowerCase();
+  breadcrumbs.push({ name: node.name, path: node.path });
+  if (norm(node.path) === norm(targetPath)) {
+    return node;
+  }
+  for (const child of node.children) {
+    if (child.isDir) {
+      const found = findDemoNodeWithBreadcrumbs(child, targetPath, breadcrumbs);
+      if (found) return found;
+    }
+  }
+  breadcrumbs.pop();
+  return null;
+}
+
+function pruneDemoNode(node: DiskTreeNode, targetPath: string): DiskTreeNode {
+  const norm = (s: string) => s.replace(/[\\/]+$/, "").toLowerCase();
+  const targetNorm = norm(targetPath);
+  const filtered = node.children
+    .filter((c) => norm(c.path) !== targetNorm)
+    .map((c) => (c.isDir ? pruneDemoNode(c, targetPath) : c));
+  return recomputeNode({ ...node, children: filtered });
+}
+
+function collectFilesInDemo(
+  node: DiskTreeNode,
+  recursive: boolean,
+  out: CleanupMatchItem[]
+) {
+  for (const child of node.children) {
+    if (child.isDir) {
+      if (recursive) collectFilesInDemo(child, true, out);
+    } else {
+      out.push({
+        path: child.path,
+        sizeBytes: child.sizeBytes,
+        modifiedEpochSecs: child.modifiedEpochSecs ?? NOW_SECS,
+        extension: child.extension,
+      });
+    }
+  }
+}
+
+function demoMatchesProfile(p: PerformanceProfile, procName: string): boolean {
+  const target = p.caseSensitive ? procName : procName.toLowerCase();
+  const pat = p.caseSensitive ? p.pattern : p.pattern.toLowerCase();
+  if (p.matchMode === "exact") return target === pat;
+  if (p.matchMode === "substring") return target.includes(pat);
+  try {
+    const re = new RegExp(p.pattern, p.caseSensitive ? "" : "i");
+    return re.test(procName);
+  } catch {
+    return false;
+  }
+}
+
+function demoHostInfo(): HostInfo {
+  return {
+    hostname: "DESKTOP-DEV (Preview)",
+    osName: "Windows 11 Pro",
+    osVersion: "Windows 11 (Build 26100)",
+    kernelVersion: "10.0.26100",
+    arch: "x86_64",
+    cpuBrand: "AMD Ryzen 7 7800X3D 8-Core Processor",
+    physicalCores: 8,
+    logicalCores: 16,
+    isElevated: false,
+    currentPid: 11880,
+    configPath:
+      "C:\\Users\\emily\\AppData\\Roaming\\BetterTaskManager\\BetterTaskManager\\config.json",
+    capabilities: {
+      canSetPriority: true,
+      canSetAffinity: true,
+      supportsGracefulClose: true,
+      supportsPerProcessGpu: true,
+      supportsPerProcessNetwork: false,
+      notes: [
+        "Browser preview mode active — simulated Windows telemetry, disk tree, cleanup dry-runs, and profile enforcement shown outside the native Tauri shell.",
+      ],
+    },
+  };
+}
+
+function buildDemoSummary(p: DemoProcState, totalMemBytes: number): ProcessSummary {
+  const wave = Math.sin((demoTick + p.pid) * 0.45);
+  const cpu = Math.max(0.1, Math.min(98, p.baseCpu + wave * (p.baseCpu * 0.28)));
+  const memBytes = Math.round((p.baseMemMb + wave * 10) * 1024 * 1024);
+  return {
+    pid: p.pid,
+    parentPid: p.parentPid,
+    name: p.name,
+    exePath: p.exePath,
+    status: p.status,
+    cpuPercent: Number(cpu.toFixed(1)),
+    memoryBytes: memBytes,
+    memoryPercent: Number(((memBytes / totalMemBytes) * 100).toFixed(2)),
+    diskReadBytesPerSec: Math.max(0, Math.round(p.baseDiskRead * (1 + wave * 0.35))),
+    diskWriteBytesPerSec: Math.max(0, Math.round(p.baseDiskWrite * (1 + wave * 0.35))),
+    networkBytesPerSec: null,
+    gpuPercent:
+      p.gpuPercent !== null ? Math.max(0, Number((p.gpuPercent + wave * 1.4).toFixed(1))) : null,
+    gpuMemoryBytes: p.gpuMemMb !== null ? p.gpuMemMb * 1024 * 1024 : null,
+    user: p.user,
+    priority: p.priority,
+    runTimeSecs: p.runTimeOffset + Math.floor((Date.now() - DEMO_START_MS) / 1000),
+  };
+}
+
+function demoSnapshot(): TelemetrySnapshot {
+  demoTick += 1;
+  const totalMem = 32 * 1024 * 1024 * 1024;
+  const processes = demoProcesses.map((p) => buildDemoSummary(p, totalMem));
+  const usedByProcs = processes.reduce((acc, p) => acc + p.memoryBytes, 0);
+  const usedMem = Math.min(totalMem - 2 * 1024 * 1024 * 1024, usedByProcs + 6_200_000_000);
+  const availableMem = totalMem - usedMem;
+  const totalCpu = Math.min(
+    99,
+    Math.max(4, processes.reduce((acc, p) => acc + p.cpuPercent, 0))
+  );
+
+  const perCore = Array.from({ length: 16 }, (_, id) => {
+    const variance = Math.sin(demoTick * 0.55 + id * 0.8) * 14 + Math.cos(id * 1.3) * 8;
+    const usage = Math.max(1, Math.min(99, totalCpu + variance));
+    return {
+      id,
+      name: `CPU ${id}`,
+      usagePercent: Number(usage.toFixed(1)),
+      frequencyMhz: Math.round(4200 + usage * 8),
+    };
+  });
+
+  const totalRead = processes.reduce((acc, p) => acc + p.diskReadBytesPerSec, 0);
+  const totalWrite = processes.reduce((acc, p) => acc + p.diskWriteBytesPerSec, 0);
+  const netRx = Math.max(0, Math.round(420_000 + Math.sin(demoTick * 0.6) * 280_000));
+  const netTx = Math.max(0, Math.round(115_000 + Math.cos(demoTick * 0.5) * 65_000));
+  const gpuUsage = Number(
+    Math.max(4, Math.min(96, 29 + Math.sin(demoTick * 0.4) * 9)).toFixed(1)
+  );
+
+  return {
+    system: {
+      timestampMs: Date.now(),
+      uptimeSecs: 18400 + Math.floor((Date.now() - DEMO_START_MS) / 1000),
+      processCount: processes.length,
+      cpu: {
+        totalUsagePercent: Number(totalCpu.toFixed(1)),
+        brand: "AMD Ryzen 7 7800X3D 8-Core Processor",
+        physicalCores: 8,
+        logicalCores: 16,
+        frequencyMhz: 4450,
+        perCore,
+      },
+      memory: {
+        totalBytes: totalMem,
+        usedBytes: usedMem,
+        availableBytes: availableMem,
+        freeBytes: Math.round(availableMem * 0.62),
+        usagePercent: Number(((usedMem / totalMem) * 100).toFixed(1)),
+        swapTotalBytes: 8 * 1024 * 1024 * 1024,
+        swapUsedBytes: 1_150_000_000,
+        swapUsagePercent: 13.4,
+      },
+      disk: {
+        totalReadBytesPerSec: totalRead,
+        totalWriteBytesPerSec: totalWrite,
+        volumes: [
+          {
+            name: "Local Disk (C:)",
+            mountPoint: "C:\\",
+            fileSystem: "NTFS",
+            kind: "SSD",
+            totalBytes: 1000 * 1024 * 1024 * 1024,
+            usedBytes: 612 * 1024 * 1024 * 1024,
+            availableBytes: 388 * 1024 * 1024 * 1024,
+            usagePercent: 61.2,
+            isRemovable: false,
+            readBytesPerSec: Math.round(totalRead * 0.72),
+            writeBytesPerSec: Math.round(totalWrite * 0.8),
+          },
+          {
+            name: "Games & Media (D:)",
+            mountPoint: "D:\\",
+            fileSystem: "NTFS",
+            kind: "SSD",
+            totalBytes: 2000 * 1024 * 1024 * 1024,
+            usedBytes: 1180 * 1024 * 1024 * 1024,
+            availableBytes: 820 * 1024 * 1024 * 1024,
+            usagePercent: 59.0,
+            isRemovable: false,
+            readBytesPerSec: Math.round(totalRead * 0.28),
+            writeBytesPerSec: Math.round(totalWrite * 0.2),
+          },
+        ],
+      },
+      network: {
+        totalRxBytesPerSec: netRx,
+        totalTxBytesPerSec: netTx,
+        interfaces: [
+          {
+            name: "Ethernet (Intel I225-V)",
+            rxBytesPerSec: netRx,
+            txBytesPerSec: netTx,
+            totalRxBytes: 4_820_000_000 + demoTick * netRx,
+            totalTxBytes: 980_000_000 + demoTick * netTx,
+          },
+          {
+            name: "Wi-Fi 6E AX211",
+            rxBytesPerSec: 0,
+            txBytesPerSec: 0,
+            totalRxBytes: 120_400_000,
+            totalTxBytes: 34_200_000,
+          },
+        ],
+      },
+      gpus: [
+        {
+          name: "NVIDIA GeForce RTX 4070 SUPER",
+          vendor: "NVIDIA",
+          usagePercent: gpuUsage,
+          usedMemoryBytes: 3_420_000_000,
+          totalMemoryBytes: 12_884_901_888,
+        },
+      ],
+    },
+    processes,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Public IPC client (Phases 1–4)
+// ---------------------------------------------------------------------------
+
+export async function getHostInfo(): Promise<HostInfo> {
+  if (isTauriRuntime()) {
+    return invoke<HostInfo>("get_host_info");
+  }
+  return demoHostInfo();
+}
+
+export async function getTelemetrySnapshot(): Promise<TelemetrySnapshot> {
+  if (isTauriRuntime()) {
+    return invoke<TelemetrySnapshot>("get_telemetry_snapshot");
+  }
+  return demoSnapshot();
+}
+
+export async function getProcessDetails(pid: number): Promise<ProcessDetails> {
+  if (isTauriRuntime()) {
+    return invoke<ProcessDetails>("get_process_details", { pid });
+  }
+  const proc = demoProcesses.find((p) => p.pid === pid);
+  if (!proc) {
+    throw {
+      code: "PROCESS_NOT_FOUND",
+      message: `Process ${pid} was not found or has already exited.`,
+      isPermissionDenied: false,
+    } satisfies StructuredAppError;
+  }
+  const totalMem = 32 * 1024 * 1024 * 1024;
+  const summary = buildDemoSummary(proc, totalMem);
+  return {
+    summary,
+    cmd: proc.cmd,
+    cwd: proc.cwd,
+    virtualMemoryBytes: summary.memoryBytes * 2,
+    totalReadBytes: proc.baseDiskRead * 45,
+    totalWrittenBytes: proc.baseDiskWrite * 32,
+    startTimeEpochSecs: Math.floor(Date.now() / 1000) - summary.runTimeSecs,
+    affinityMask: proc.affinityMask,
+    systemAffinityMask: 0xffff,
+    childPids: demoProcesses.filter((c) => c.parentPid === pid).map((c) => c.pid),
+  };
+}
+
+export async function terminateProcess(
+  pid: number,
+  force: boolean
+): Promise<ProcessActionResult> {
+  if (isTauriRuntime()) {
+    return invoke<ProcessActionResult>("terminate_process", { pid, force });
+  }
+  const idx = demoProcesses.findIndex((p) => p.pid === pid);
+  if (idx === -1) {
+    throw {
+      code: "PROCESS_NOT_FOUND",
+      message: `Process ${pid} was not found or has already exited.`,
+      isPermissionDenied: false,
+    } satisfies StructuredAppError;
+  }
+  const target = demoProcesses[idx];
+  if (target.pid === 4 || target.pid === 11880) {
+    throw {
+      code: "PROTECTED_PROCESS",
+      message:
+        target.protectedReason ??
+        `Process ${pid} cannot be terminated from inside Better Task Manager.`,
+      hint: "Core operating system and security-protected processes cannot be terminated.",
+      isPermissionDenied: true,
+    } satisfies StructuredAppError;
+  }
+  if (target.protectedReason || target.requiresElevation) {
+    throw {
+      code: "PERMISSION_DENIED",
+      message:
+        target.protectedReason ??
+        `Windows denied permission to terminate PID ${pid} (Error 5: Access Denied).`,
+      hint: "This process runs elevated, as a system service, or under Protected Process Light (PPL). Run Better Task Manager as Administrator to manage non-PPL elevated processes.",
+      isPermissionDenied: true,
+    } satisfies StructuredAppError;
+  }
+
+  demoProcesses = demoProcesses.filter((p) => p.pid !== pid);
+  return {
+    pid,
+    action: force ? "force_kill" : "graceful_close",
+    message: force
+      ? `Force terminated ${target.name} (PID ${pid}) via TerminateProcess.`
+      : `Sent WM_CLOSE to ${target.name} (PID ${pid}).`,
+    newPriority: null,
+  };
+}
+
+export async function setProcessPriority(
+  pid: number,
+  priority: ProcessPriority
+): Promise<ProcessActionResult> {
+  if (isTauriRuntime()) {
+    return invoke<ProcessActionResult>("set_process_priority", { pid, priority });
+  }
+  const target = demoProcesses.find((p) => p.pid === pid);
+  if (!target) {
+    throw {
+      code: "PROCESS_NOT_FOUND",
+      message: `Process ${pid} was not found or has already exited.`,
+      isPermissionDenied: false,
+    } satisfies StructuredAppError;
+  }
+  if (target.protectedReason || target.requiresElevation) {
+    throw {
+      code: "PERMISSION_DENIED",
+      message:
+        target.protectedReason ??
+        `Windows denied permission to adjust priority of PID ${pid} (Error 5: Access Denied).`,
+      hint: "Run Better Task Manager as Administrator to modify priority for elevated processes.",
+      isPermissionDenied: true,
+    } satisfies StructuredAppError;
+  }
+  target.priority = priority;
+  return {
+    pid,
+    action: "set_priority",
+    message: `Priority for ${target.name} (PID ${pid}) updated to ${priorityLabel(priority)}.`,
+    newPriority: priority,
+  };
+}
+
+export async function setProcessAffinity(
+  pid: number,
+  affinityMask: number
+): Promise<ProcessActionResult> {
+  if (isTauriRuntime()) {
+    return invoke<ProcessActionResult>("set_process_affinity", {
+      pid,
+      affinityMask,
+    });
+  }
+  const target = demoProcesses.find((p) => p.pid === pid);
+  if (!target) {
+    throw {
+      code: "PROCESS_NOT_FOUND",
+      message: `Process ${pid} was not found or has already exited.`,
+      isPermissionDenied: false,
+    } satisfies StructuredAppError;
+  }
+  if (target.protectedReason || target.requiresElevation) {
+    throw {
+      code: "PERMISSION_DENIED",
+      message:
+        target.protectedReason ??
+        `Windows denied permission to set CPU affinity for PID ${pid} (Error 5: Access Denied).`,
+      hint: "Run Better Task Manager as Administrator to modify elevated processes.",
+      isPermissionDenied: true,
+    } satisfies StructuredAppError;
+  }
+  if (affinityMask <= 0) {
+    throw {
+      code: "INVALID_INPUT",
+      message: "CPU affinity mask must include at least one logical core.",
+    } satisfies StructuredAppError;
+  }
+  target.affinityMask = affinityMask;
+  return {
+    pid,
+    action: "set_affinity",
+    message: `CPU affinity for ${target.name} (PID ${pid}) updated to mask 0x${affinityMask
+      .toString(16)
+      .toUpperCase()}.`,
+    newPriority: null,
+  };
+}
+
+export async function getConfig(): Promise<AppConfig> {
+  if (isTauriRuntime()) {
+    return invoke<AppConfig>("get_config");
+  }
+  return structuredClone(demoConfig);
+}
+
+export async function updateSettings(settings: AppSettings): Promise<AppConfig> {
+  if (isTauriRuntime()) {
+    return invoke<AppConfig>("update_settings", { settings });
+  }
+  demoConfig = { ...demoConfig, settings: { ...settings } };
+  return structuredClone(demoConfig);
+}
+
+export async function resetConfig(): Promise<AppConfig> {
+  if (isTauriRuntime()) {
+    return invoke<AppConfig>("reset_config");
+  }
+  demoConfig = {
+    schemaVersion: 1,
+    settings: {
+      refreshIntervalMs: 1500,
+      theme: "dark",
+      defaultProcessView: "flat",
+      confirmBeforeKill: true,
+      profilePollIntervalMs: 5000,
+    },
+    performanceProfiles: [],
+    cleanupRules: [],
+  };
+  return structuredClone(demoConfig);
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3: Disk Scanner & Safe Cleanup IPC
+// ---------------------------------------------------------------------------
+
+export async function startDiskScan(rootPath: string): Promise<DiskScanProgress> {
+  if (isTauriRuntime()) {
+    return invoke<DiskScanProgress>("start_disk_scan", { rootPath });
+  }
+  const trimmed = rootPath.trim() || "C:\\";
+  const crumbs: DiskBreadcrumb[] = [];
+  const found = findDemoNodeWithBreadcrumbs(demoDiskRoot, trimmed, crumbs);
+  const target = found ?? demoDiskRoot;
+  const scanId = `demo-scan-${Date.now()}`;
+  demoScans.set(scanId, {
+    scanId,
+    rootPath: target.path,
+    startedAt: Date.now(),
+    cancelled: false,
+  });
+  return {
+    scanId,
+    rootPath: target.path,
+    state: "running",
+    scannedFiles: Math.max(1, Math.floor(target.fileCount * 0.45)),
+    scannedDirs: Math.max(1, Math.floor(target.dirCount * 0.45)),
+    scannedBytes: Math.floor(target.sizeBytes * 0.45),
+    errorCount: 0,
+    currentPath: target.children[0]?.path ?? target.path,
+    elapsedMs: 45,
+    errorMessage: null,
+  };
+}
+
+export async function getDiskScanProgress(scanId: string): Promise<DiskScanProgress> {
+  if (isTauriRuntime()) {
+    return invoke<DiskScanProgress>("get_disk_scan_progress", { scanId });
+  }
+  const scan = demoScans.get(scanId);
+  if (!scan) {
+    throw { code: "INVALID_INPUT", message: `Scan ${scanId} not found.` };
+  }
+  const crumbs: DiskBreadcrumb[] = [];
+  const target = findDemoNodeWithBreadcrumbs(demoDiskRoot, scan.rootPath, crumbs) ?? demoDiskRoot;
+  const elapsed = Date.now() - scan.startedAt;
+  const done = scan.cancelled || elapsed >= 320;
+  return {
+    scanId,
+    rootPath: target.path,
+    state: scan.cancelled ? "cancelled" : done ? "completed" : "running",
+    scannedFiles: target.fileCount,
+    scannedDirs: target.dirCount,
+    scannedBytes: target.sizeBytes,
+    errorCount: target.path === "C:\\" ? 2 : 0,
+    currentPath: target.path,
+    elapsedMs: elapsed,
+    errorMessage: null,
+  };
+}
+
+export async function cancelDiskScan(scanId: string): Promise<DiskScanProgress> {
+  if (isTauriRuntime()) {
+    return invoke<DiskScanProgress>("cancel_disk_scan", { scanId });
+  }
+  const scan = demoScans.get(scanId);
+  if (scan) scan.cancelled = true;
+  return getDiskScanProgress(scanId);
+}
+
+export async function getDiskSubtree(
+  scanId: string,
+  targetPath: string | null,
+  maxDepth = 2,
+  maxChildren = 60
+): Promise<DiskSubtreeResponse> {
+  if (isTauriRuntime()) {
+    return invoke<DiskSubtreeResponse>("get_disk_subtree", {
+      scanId,
+      targetPath,
+      maxDepth,
+      maxChildren,
+    });
+  }
+  const scan = demoScans.get(scanId);
+  const rootPath = scan?.rootPath ?? "C:\\";
+  const lookup = targetPath ?? rootPath;
+  const rootCrumbs: DiskBreadcrumb[] = [];
+  const rootNode = findDemoNodeWithBreadcrumbs(demoDiskRoot, rootPath, rootCrumbs) ?? demoDiskRoot;
+
+  const crumbs: DiskBreadcrumb[] = [];
+  const node = findDemoNodeWithBreadcrumbs(rootNode, lookup, crumbs) ?? rootNode;
+  if (crumbs.length === 0) {
+    crumbs.push({ name: rootNode.name, path: rootNode.path });
+  }
+
+  return {
+    scanId,
+    rootPath: rootNode.path,
+    currentPath: node.path,
+    breadcrumbs: crumbs,
+    node,
+    totalDirectChildren: node.children.length,
+  };
+}
+
+export async function revealInFileManager(path: string): Promise<void> {
+  if (isTauriRuntime()) {
+    return invoke<void>("reveal_in_file_manager", { path });
+  }
+  // Preview no-op (UI displays toast confirming path)
+  void path;
+}
+
+export async function trashDiskItem(
+  scanId: string | null,
+  path: string
+): Promise<number> {
+  if (isTauriRuntime()) {
+    return invoke<number>("trash_disk_item", { scanId, path });
+  }
+  const lower = path.toLowerCase();
+  if (lower === "c:\\" || lower === "c:\\windows") {
+    throw {
+      code: "PERMISSION_DENIED",
+      message: `Refused to trash protected system path: ${path}`,
+      hint: "Root volumes and critical operating system directories are blocked from deletion.",
+      isPermissionDenied: true,
+    } satisfies StructuredAppError;
+  }
+  demoDiskRoot = pruneDemoNode(demoDiskRoot, path);
+  return 0;
+}
+
+export async function saveCleanupRule(rule: CleanupRule): Promise<CleanupRule> {
+  if (isTauriRuntime()) {
+    return invoke<CleanupRule>("save_cleanup_rule", { rule });
+  }
+  const now = Date.now();
+  const cleanExts = Array.from(
+    new Set(
+      rule.extensions
+        .map((e) => e.trim().replace(/^\./, "").toLowerCase())
+        .filter(Boolean)
+    )
+  );
+  const next: CleanupRule = {
+    ...rule,
+    id: rule.id || `rule-${now}`,
+    extensions: cleanExts,
+    createdAt: rule.createdAt || now,
+    updatedAt: now,
+  };
+  const idx = demoConfig.cleanupRules.findIndex((r) => r.id === next.id);
+  if (idx >= 0) {
+    demoConfig.cleanupRules[idx] = next;
+  } else {
+    demoConfig.cleanupRules.push(next);
+  }
+  return structuredClone(next);
+}
+
+export async function deleteCleanupRule(id: string): Promise<boolean> {
+  if (isTauriRuntime()) {
+    return invoke<boolean>("delete_cleanup_rule", { id });
+  }
+  const prev = demoConfig.cleanupRules.length;
+  demoConfig.cleanupRules = demoConfig.cleanupRules.filter((r) => r.id !== id);
+  return demoConfig.cleanupRules.length < prev;
+}
+
+export async function toggleCleanupRule(
+  id: string,
+  enabled: boolean
+): Promise<CleanupRule> {
+  if (isTauriRuntime()) {
+    return invoke<CleanupRule>("toggle_cleanup_rule", { id, enabled });
+  }
+  const rule = demoConfig.cleanupRules.find((r) => r.id === id);
+  if (!rule) {
+    throw { code: "INVALID_INPUT", message: `Cleanup rule ${id} not found.` };
+  }
+  rule.enabled = enabled;
+  rule.updatedAt = Date.now();
+  return structuredClone(rule);
+}
+
+export async function previewCleanupRule(ruleId: string): Promise<CleanupDryRunResult> {
+  if (isTauriRuntime()) {
+    return invoke<CleanupDryRunResult>("preview_cleanup_rule", { ruleId });
+  }
+  const rule = demoConfig.cleanupRules.find((r) => r.id === ruleId);
+  if (!rule) {
+    throw { code: "INVALID_INPUT", message: `Cleanup rule ${ruleId} not found.` };
+  }
+  const crumbs: DiskBreadcrumb[] = [];
+  const startNode = findDemoNodeWithBreadcrumbs(demoDiskRoot, rule.targetPath, crumbs);
+  if (!startNode) {
+    throw {
+      code: "INVALID_INPUT",
+      message: `Target folder does not exist in preview: ${rule.targetPath}`,
+    };
+  }
+  const allFiles: CleanupMatchItem[] = [];
+  collectFilesInDemo(startNode, rule.recursive, allFiles);
+
+  const exts = new Set(rule.extensions.map((e) => e.toLowerCase()));
+  const matched = allFiles.filter((f) => {
+    if (rule.minSizeBytes && f.sizeBytes < rule.minSizeBytes) return false;
+    if (exts.size > 0 && (!f.extension || !exts.has(f.extension.toLowerCase()))) {
+      return false;
+    }
+    if (rule.minAgeDays) {
+      const ageDays = (NOW_SECS - f.modifiedEpochSecs) / DAY_SECS;
+      if (ageDays < rule.minAgeDays) return false;
+    }
+    return true;
+  });
+
+  matched.sort((a, b) => b.sizeBytes - a.sizeBytes);
+  const token = `demo-dry-${Date.now()}`;
+  demoDryRuns.set(token, { rule: structuredClone(rule), matches: matched });
+
+  return {
+    ruleId: rule.id,
+    ruleName: rule.name,
+    dryRunToken: token,
+    scannedFiles: allFiles.length,
+    matchedFiles: matched.length,
+    totalReclaimableBytes: matched.reduce((acc, m) => acc + m.sizeBytes, 0),
+    skippedEntries: 0,
+    truncated: false,
+    matches: matched,
+  };
+}
+
+export async function executeCleanupRule(
+  ruleId: string,
+  dryRunToken: string,
+  selectedPaths?: string[]
+): Promise<CleanupExecutionResult> {
+  if (isTauriRuntime()) {
+    return invoke<CleanupExecutionResult>("execute_cleanup_rule", {
+      ruleId,
+      dryRunToken,
+      selectedPaths: selectedPaths ?? null,
+    });
+  }
+  const snap = demoDryRuns.get(dryRunToken);
+  if (!snap || snap.rule.id !== ruleId) {
+    throw {
+      code: "INVALID_INPUT",
+      message: "Dry-run preview expired or invalid. Run a fresh preview first.",
+    };
+  }
+  demoDryRuns.delete(dryRunToken);
+
+  const selectedSet = selectedPaths
+    ? new Set(selectedPaths.map((p) => p.toLowerCase()))
+    : null;
+
+  let deletedCount = 0;
+  let reclaimedBytes = 0;
+  let skippedLockedCount = 0;
+  const failedItems: CleanupFailureItem[] = [];
+
+  for (const m of snap.matches) {
+    if (selectedSet && !selectedSet.has(m.path.toLowerCase())) continue;
+    if (m.path.toLowerCase().includes("lock")) {
+      skippedLockedCount += 1;
+      failedItems.push({
+        path: m.path,
+        reason: "The process cannot access the file because it is being used by another process.",
+      });
+      if (!snap.rule.skipLocked) break;
+      continue;
+    }
+    demoDiskRoot = pruneDemoNode(demoDiskRoot, m.path);
+    deletedCount += 1;
+    reclaimedBytes += m.sizeBytes;
+  }
+
+  return {
+    ruleId: snap.rule.id,
+    ruleName: snap.rule.name,
+    deletedCount,
+    reclaimedBytes,
+    usedTrash: snap.rule.useTrash,
+    skippedLockedCount,
+    failedItems,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4: Performance Profiles IPC
+// ---------------------------------------------------------------------------
+
+export async function savePerformanceProfile(
+  profile: PerformanceProfile
+): Promise<PerformanceProfile> {
+  if (isTauriRuntime()) {
+    return invoke<PerformanceProfile>("save_performance_profile", { profile });
+  }
+  if (!profile.name.trim() || !profile.pattern.trim()) {
+    throw {
+      code: "INVALID_INPUT",
+      message: "Profile name and process match pattern are required.",
+    };
+  }
+  if (profile.matchMode === "regex") {
+    try {
+      new RegExp(profile.pattern, profile.caseSensitive ? "" : "i");
+    } catch (e) {
+      throw {
+        code: "INVALID_INPUT",
+        message: `Invalid regular expression: ${String(e)}`,
+      };
+    }
+  }
+  if (profile.priority === null && profile.affinityMask === null) {
+    throw {
+      code: "INVALID_INPUT",
+      message: "Choose a target priority and/or CPU core affinity mask.",
+    };
+  }
+  const now = Date.now();
+  const next: PerformanceProfile = {
+    ...profile,
+    id: profile.id || `prof-${now}`,
+    createdAt: profile.createdAt || now,
+    updatedAt: now,
+  };
+  const idx = demoConfig.performanceProfiles.findIndex((p) => p.id === next.id);
+  if (idx >= 0) {
+    demoConfig.performanceProfiles[idx] = next;
+  } else {
+    demoConfig.performanceProfiles.push(next);
+  }
+  return structuredClone(next);
+}
+
+export async function deletePerformanceProfile(id: string): Promise<boolean> {
+  if (isTauriRuntime()) {
+    return invoke<boolean>("delete_performance_profile", { id });
+  }
+  const prev = demoConfig.performanceProfiles.length;
+  demoConfig.performanceProfiles = demoConfig.performanceProfiles.filter((p) => p.id !== id);
+  return demoConfig.performanceProfiles.length < prev;
+}
+
+export async function togglePerformanceProfile(
+  id: string,
+  enabled: boolean
+): Promise<PerformanceProfile> {
+  if (isTauriRuntime()) {
+    return invoke<PerformanceProfile>("toggle_performance_profile", { id, enabled });
+  }
+  const prof = demoConfig.performanceProfiles.find((p) => p.id === id);
+  if (!prof) {
+    throw { code: "INVALID_INPUT", message: `Profile ${id} not found.` };
+  }
+  prof.enabled = enabled;
+  prof.updatedAt = Date.now();
+  return structuredClone(prof);
+}
+
+export async function runPerformanceProfilesNow(): Promise<ProfileRunSummary> {
+  if (isTauriRuntime()) {
+    return invoke<ProfileRunSummary>("run_performance_profiles_now");
+  }
+  const nowMs = Date.now();
+  demoWatcherLastRun = nowMs;
+  const active = demoConfig.performanceProfiles.filter((p) => p.enabled);
+
+  let matchedProcesses = 0;
+  let appliedCount = 0;
+  let alreadyCompliantCount = 0;
+  let failedCount = 0;
+  const entries: ProfileEnforcementEntry[] = [];
+
+  for (const proc of demoProcesses) {
+    if (proc.pid === 4) continue;
+    const rule = active.find((r) => demoMatchesProfile(r, proc.name));
+    if (!rule) continue;
+    matchedProcesses += 1;
+
+    const needPrio = rule.priority !== null && proc.priority !== rule.priority;
+    const needAff = rule.affinityMask !== null && proc.affinityMask !== rule.affinityMask;
+    if (!needPrio && !needAff) {
+      alreadyCompliantCount += 1;
+      continue;
+    }
+
+    if (proc.protectedReason || proc.requiresElevation) {
+      failedCount += 1;
+      const entry: ProfileEnforcementEntry = {
+        timestampMs: nowMs,
+        profileId: rule.id,
+        profileName: rule.name,
+        pid: proc.pid,
+        processName: proc.name,
+        appliedPriority: null,
+        appliedAffinityMask: null,
+        success: false,
+        message:
+          proc.protectedReason ??
+          `Windows denied permission for PID ${proc.pid} (Error 5: Access Denied).`,
+      };
+      entries.push(entry);
+      demoWatcherLogs = [entry, ...demoWatcherLogs].slice(0, 200);
+      continue;
+    }
+
+    const parts: string[] = [];
+    if (needPrio && rule.priority) {
+      proc.priority = rule.priority;
+      parts.push(`Priority -> ${priorityLabel(rule.priority)}`);
+    }
+    if (needAff && rule.affinityMask) {
+      proc.affinityMask = rule.affinityMask;
+      parts.push(`Affinity -> 0x${rule.affinityMask.toString(16).toUpperCase()}`);
+    }
+
+    appliedCount += 1;
+    demoWatcherTotalApplied += 1;
+    const entry: ProfileEnforcementEntry = {
+      timestampMs: nowMs,
+      profileId: rule.id,
+      profileName: rule.name,
+      pid: proc.pid,
+      processName: proc.name,
+      appliedPriority: needPrio ? rule.priority : null,
+      appliedAffinityMask: needAff ? rule.affinityMask : null,
+      success: true,
+      message: parts.join(", "),
+    };
+    entries.push(entry);
+    demoWatcherLogs = [entry, ...demoWatcherLogs].slice(0, 200);
+  }
+
+  return {
+    timestampMs: nowMs,
+    scannedProcesses: demoProcesses.length,
+    matchedProcesses,
+    appliedCount,
+    alreadyCompliantCount,
+    failedCount,
+    entries,
+  };
+}
+
+export async function getProfileWatcherStatus(): Promise<ProfileWatcherStatus> {
+  if (isTauriRuntime()) {
+    return invoke<ProfileWatcherStatus>("get_profile_watcher_status");
+  }
+  return {
+    enabled: demoWatcherEnabled,
+    pollIntervalMs: demoConfig.settings.profilePollIntervalMs,
+    lastRunAtMs: demoWatcherLastRun,
+    totalApplied: demoWatcherTotalApplied,
+    recentLogs: demoWatcherLogs.slice(),
+  };
+}
+
+export async function setProfileWatcherEnabled(
+  enabled: boolean
+): Promise<ProfileWatcherStatus> {
+  if (isTauriRuntime()) {
+    return invoke<ProfileWatcherStatus>("set_profile_watcher_enabled", { enabled });
+  }
+  demoWatcherEnabled = enabled;
+  return getProfileWatcherStatus();
+}
+
+export async function clearProfileEnforcementLog(): Promise<ProfileWatcherStatus> {
+  if (isTauriRuntime()) {
+    return invoke<ProfileWatcherStatus>("clear_profile_enforcement_log");
+  }
+  demoWatcherLogs = [];
+  return getProfileWatcherStatus();
+}

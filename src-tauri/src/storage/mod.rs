@@ -1,0 +1,571 @@
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::RwLock;
+
+use chrono::Utc;
+use directories::ProjectDirs;
+use regex::RegexBuilder;
+use uuid::Uuid;
+
+use crate::error::AppError;
+use crate::models::{
+    AppConfig, AppSettings, CleanupRule, MatchMode, PerformanceProfile,
+};
+
+const QUALIFIER: &str = "com";
+const ORGANIZATION: &str = "BetterTaskManager";
+const APPLICATION: &str = "BetterTaskManager";
+const CONFIG_FILENAME: &str = "config.json";
+
+/// Thread-safe JSON configuration store persisted in the OS app data directory.
+pub struct ConfigStore {
+    path: PathBuf,
+    config: RwLock<AppConfig>,
+}
+
+impl ConfigStore {
+    /// Resolves the OS-appropriate config path and loads or initializes `config.json`.
+    pub fn new() -> Result<Self, AppError> {
+        let path = resolve_default_config_path();
+        Self::with_path(path)
+    }
+
+    /// Creates a `ConfigStore` backed by an explicit path (useful for tests).
+    pub fn with_path(path: PathBuf) -> Result<Self, AppError> {
+        let config = load_or_default(&path)?;
+        Ok(Self {
+            path,
+            config: RwLock::new(config),
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn get_config(&self) -> Result<AppConfig, AppError> {
+        let guard = self.config.read().map_err(|_| AppError::StorageError {
+            message: "Configuration lock was poisoned.".to_string(),
+        })?;
+        Ok(guard.clone())
+    }
+
+    pub fn update_settings(&self, mut settings: AppSettings) -> Result<AppConfig, AppError> {
+        settings.refresh_interval_ms = settings.refresh_interval_ms.clamp(500, 30_000);
+        settings.profile_poll_interval_ms = settings.profile_poll_interval_ms.clamp(1_000, 60_000);
+
+        let mut guard = self.config.write().map_err(|_| AppError::StorageError {
+            message: "Configuration lock was poisoned.".to_string(),
+        })?;
+        guard.settings = settings;
+        save_atomic(&self.path, &guard)?;
+        Ok(guard.clone())
+    }
+
+    pub fn reset_to_defaults(&self) -> Result<AppConfig, AppError> {
+        let mut guard = self.config.write().map_err(|_| AppError::StorageError {
+            message: "Configuration lock was poisoned.".to_string(),
+        })?;
+        *guard = AppConfig::default();
+        save_atomic(&self.path, &guard)?;
+        Ok(guard.clone())
+    }
+
+    // -----------------------------------------------------------------------
+    // Cleanup Rule CRUD
+    // -----------------------------------------------------------------------
+
+    pub fn get_cleanup_rules(&self) -> Result<Vec<CleanupRule>, AppError> {
+        let guard = self.config.read().map_err(|_| AppError::StorageError {
+            message: "Configuration lock was poisoned.".to_string(),
+        })?;
+        Ok(guard.cleanup_rules.clone())
+    }
+
+    pub fn get_cleanup_rule(&self, id: &str) -> Result<CleanupRule, AppError> {
+        let guard = self.config.read().map_err(|_| AppError::StorageError {
+            message: "Configuration lock was poisoned.".to_string(),
+        })?;
+        guard
+            .cleanup_rules
+            .iter()
+            .find(|r| r.id == id)
+            .cloned()
+            .ok_or_else(|| AppError::InvalidInput {
+                message: format!("Cleanup rule '{id}' was not found."),
+            })
+    }
+
+    pub fn upsert_cleanup_rule(&self, mut rule: CleanupRule) -> Result<CleanupRule, AppError> {
+        rule.name = rule.name.trim().to_string();
+        if rule.name.is_empty() {
+            return Err(AppError::InvalidInput {
+                message: "Cleanup rule name cannot be empty.".to_string(),
+            });
+        }
+        rule.target_path = rule.target_path.trim().to_string();
+        if rule.target_path.is_empty() {
+            return Err(AppError::InvalidInput {
+                message: "Target directory path cannot be empty.".to_string(),
+            });
+        }
+
+        // Normalize extensions (lowercase, trim whitespace and leading dots, deduplicate)
+        let mut normalized_exts: Vec<String> = Vec::new();
+        for raw in &rule.extensions {
+            let clean = raw.trim().trim_start_matches('.').to_ascii_lowercase();
+            if !clean.is_empty() && !normalized_exts.contains(&clean) {
+                normalized_exts.push(clean);
+            }
+        }
+        rule.extensions = normalized_exts;
+
+        let now = Utc::now().timestamp_millis();
+        let mut guard = self.config.write().map_err(|_| AppError::StorageError {
+            message: "Configuration lock was poisoned.".to_string(),
+        })?;
+
+        if rule.id.trim().is_empty() {
+            rule.id = Uuid::new_v4().to_string();
+            rule.created_at = now;
+            rule.updated_at = now;
+            guard.cleanup_rules.push(rule.clone());
+        } else if let Some(existing) = guard.cleanup_rules.iter_mut().find(|r| r.id == rule.id) {
+            rule.created_at = existing.created_at;
+            rule.updated_at = now;
+            *existing = rule.clone();
+        } else {
+            rule.created_at = if rule.created_at > 0 { rule.created_at } else { now };
+            rule.updated_at = now;
+            guard.cleanup_rules.push(rule.clone());
+        }
+
+        save_atomic(&self.path, &guard)?;
+        Ok(rule)
+    }
+
+    pub fn toggle_cleanup_rule(&self, id: &str, enabled: bool) -> Result<CleanupRule, AppError> {
+        let mut guard = self.config.write().map_err(|_| AppError::StorageError {
+            message: "Configuration lock was poisoned.".to_string(),
+        })?;
+        let now = Utc::now().timestamp_millis();
+        let rule = guard
+            .cleanup_rules
+            .iter_mut()
+            .find(|r| r.id == id)
+            .ok_or_else(|| AppError::InvalidInput {
+                message: format!("Cleanup rule '{id}' was not found."),
+            })?;
+        rule.enabled = enabled;
+        rule.updated_at = now;
+        let cloned = rule.clone();
+        save_atomic(&self.path, &guard)?;
+        Ok(cloned)
+    }
+
+    pub fn delete_cleanup_rule(&self, id: &str) -> Result<bool, AppError> {
+        let mut guard = self.config.write().map_err(|_| AppError::StorageError {
+            message: "Configuration lock was poisoned.".to_string(),
+        })?;
+        let prev_len = guard.cleanup_rules.len();
+        guard.cleanup_rules.retain(|r| r.id != id);
+        let removed = guard.cleanup_rules.len() < prev_len;
+        if removed {
+            save_atomic(&self.path, &guard)?;
+        }
+        Ok(removed)
+    }
+
+    // -----------------------------------------------------------------------
+    // Performance Profile CRUD
+    // -----------------------------------------------------------------------
+
+    pub fn get_performance_profiles(&self) -> Result<Vec<PerformanceProfile>, AppError> {
+        let guard = self.config.read().map_err(|_| AppError::StorageError {
+            message: "Configuration lock was poisoned.".to_string(),
+        })?;
+        Ok(guard.performance_profiles.clone())
+    }
+
+    pub fn upsert_performance_profile(
+        &self,
+        mut profile: PerformanceProfile,
+    ) -> Result<PerformanceProfile, AppError> {
+        profile.name = profile.name.trim().to_string();
+        if profile.name.is_empty() {
+            return Err(AppError::InvalidInput {
+                message: "Performance profile name cannot be empty.".to_string(),
+            });
+        }
+        profile.pattern = profile.pattern.trim().to_string();
+        if profile.pattern.is_empty() {
+            return Err(AppError::InvalidInput {
+                message: "Process match pattern cannot be empty.".to_string(),
+            });
+        }
+
+        if matches!(profile.match_mode, MatchMode::Regex) {
+            RegexBuilder::new(&profile.pattern)
+                .case_insensitive(!profile.case_sensitive)
+                .build()
+                .map_err(|err| AppError::InvalidInput {
+                    message: format!("Invalid regular expression '{}': {err}", profile.pattern),
+                })?;
+        }
+
+        if let Some(prio) = profile.priority {
+            if !prio.is_user_settable() {
+                return Err(AppError::InvalidInput {
+                    message: "Realtime priority is blocked to prevent system input starvation."
+                        .to_string(),
+                });
+            }
+        }
+
+        if profile.affinity_mask == Some(0) {
+            return Err(AppError::InvalidInput {
+                message: "CPU affinity mask must include at least one core.".to_string(),
+            });
+        }
+
+        if profile.priority.is_none() && profile.affinity_mask.is_none() {
+            return Err(AppError::InvalidInput {
+                message: "Select a target priority and/or CPU core affinity mask for the profile."
+                    .to_string(),
+            });
+        }
+
+        let now = Utc::now().timestamp_millis();
+        let mut guard = self.config.write().map_err(|_| AppError::StorageError {
+            message: "Configuration lock was poisoned.".to_string(),
+        })?;
+
+        if profile.id.trim().is_empty() {
+            profile.id = Uuid::new_v4().to_string();
+            profile.created_at = now;
+            profile.updated_at = now;
+            guard.performance_profiles.push(profile.clone());
+        } else if let Some(existing) = guard
+            .performance_profiles
+            .iter_mut()
+            .find(|p| p.id == profile.id)
+        {
+            profile.created_at = existing.created_at;
+            profile.updated_at = now;
+            *existing = profile.clone();
+        } else {
+            profile.created_at = if profile.created_at > 0 {
+                profile.created_at
+            } else {
+                now
+            };
+            profile.updated_at = now;
+            guard.performance_profiles.push(profile.clone());
+        }
+
+        save_atomic(&self.path, &guard)?;
+        Ok(profile)
+    }
+
+    pub fn toggle_performance_profile(
+        &self,
+        id: &str,
+        enabled: bool,
+    ) -> Result<PerformanceProfile, AppError> {
+        let mut guard = self.config.write().map_err(|_| AppError::StorageError {
+            message: "Configuration lock was poisoned.".to_string(),
+        })?;
+        let now = Utc::now().timestamp_millis();
+        let profile = guard
+            .performance_profiles
+            .iter_mut()
+            .find(|p| p.id == id)
+            .ok_or_else(|| AppError::InvalidInput {
+                message: format!("Performance profile '{id}' was not found."),
+            })?;
+        profile.enabled = enabled;
+        profile.updated_at = now;
+        let cloned = profile.clone();
+        save_atomic(&self.path, &guard)?;
+        Ok(cloned)
+    }
+
+    pub fn delete_performance_profile(&self, id: &str) -> Result<bool, AppError> {
+        let mut guard = self.config.write().map_err(|_| AppError::StorageError {
+            message: "Configuration lock was poisoned.".to_string(),
+        })?;
+        let prev_len = guard.performance_profiles.len();
+        guard.performance_profiles.retain(|p| p.id != id);
+        let removed = guard.performance_profiles.len() < prev_len;
+        if removed {
+            save_atomic(&self.path, &guard)?;
+        }
+        Ok(removed)
+    }
+}
+
+pub fn resolve_default_config_path() -> PathBuf {
+    if let Some(proj_dirs) = ProjectDirs::from(QUALIFIER, ORGANIZATION, APPLICATION) {
+        return proj_dirs.data_dir().join(CONFIG_FILENAME);
+    }
+
+    std::env::current_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join("better-task-manager-data")
+        .join(CONFIG_FILENAME)
+}
+
+fn load_or_default(path: &Path) -> Result<AppConfig, AppError> {
+    if !path.exists() {
+        let default_cfg = AppConfig::default();
+        save_atomic(path, &default_cfg)?;
+        return Ok(default_cfg);
+    }
+
+    let raw = fs::read_to_string(path).map_err(|err| AppError::StorageError {
+        message: format!("Failed to read config file {}: {err}", path.display()),
+    })?;
+
+    match serde_json::from_str::<AppConfig>(&raw) {
+        Ok(cfg) => Ok(cfg),
+        Err(_) => {
+            // Preserve corrupted config as a timestamped backup before resetting to defaults.
+            let timestamp = Utc::now().format("%Y%m%d%H%M%S");
+            let backup_name = format!("config.corrupt.{timestamp}.json");
+            let backup_path = path
+                .parent()
+                .map(|p| p.join(&backup_name))
+                .unwrap_or_else(|| PathBuf::from(&backup_name));
+            let _ = fs::rename(path, &backup_path);
+
+            let default_cfg = AppConfig::default();
+            save_atomic(path, &default_cfg)?;
+            Ok(default_cfg)
+        }
+    }
+}
+
+fn save_atomic(path: &Path, config: &AppConfig) -> Result<(), AppError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|err| AppError::StorageError {
+            message: format!(
+                "Failed to create config directory {}: {err}",
+                parent.display()
+            ),
+        })?;
+    }
+
+    let serialized = serde_json::to_string_pretty(config).map_err(|err| AppError::StorageError {
+        message: format!("Failed to serialize configuration: {err}"),
+    })?;
+
+    let tmp_path = path.with_extension("json.tmp");
+    {
+        let mut file = fs::File::create(&tmp_path).map_err(|err| AppError::StorageError {
+            message: format!(
+                "Failed to create temporary config file {}: {err}",
+                tmp_path.display()
+            ),
+        })?;
+        file.write_all(serialized.as_bytes())
+            .map_err(|err| AppError::StorageError {
+                message: format!(
+                    "Failed to write temporary config file {}: {err}",
+                    tmp_path.display()
+                ),
+            })?;
+        file.sync_all().map_err(|err| AppError::StorageError {
+            message: format!(
+                "Failed to sync temporary config file {}: {err}",
+                tmp_path.display()
+            ),
+        })?;
+    }
+
+    if let Err(rename_err) = fs::rename(&tmp_path, path) {
+        // On older Windows volumes or locked targets, remove destination and retry rename.
+        if path.exists() {
+            let _ = fs::remove_file(path);
+            if let Err(retry_err) = fs::rename(&tmp_path, path) {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(AppError::StorageError {
+                    message: format!(
+                        "Failed to replace config file {} after retry: {retry_err}",
+                        path.display()
+                    ),
+                });
+            }
+        } else {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(AppError::StorageError {
+                message: format!(
+                    "Failed to rename config file {}: {rename_err}",
+                    path.display()
+                ),
+            });
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{ProcessPriority, ProcessViewMode, ThemePreference};
+
+    fn temp_config_path(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "btm_storage_test_{}_{}",
+            name,
+            uuid::Uuid::new_v4()
+        ));
+        dir.join("config.json")
+    }
+
+    #[test]
+    fn creates_default_config_and_roundtrips_settings() {
+        let path = temp_config_path("roundtrip");
+        let store = ConfigStore::with_path(path.clone()).expect("init store");
+
+        assert!(path.exists(), "default config.json should be created");
+        let initial = store.get_config().expect("get initial");
+        assert_eq!(initial.settings.refresh_interval_ms, 1500);
+        assert_eq!(initial.settings.theme, ThemePreference::Dark);
+
+        let updated = AppSettings {
+            refresh_interval_ms: 1000,
+            theme: ThemePreference::Light,
+            default_process_view: ProcessViewMode::Tree,
+            confirm_before_kill: false,
+            profile_poll_interval_ms: 3000,
+        };
+        store
+            .update_settings(updated.clone())
+            .expect("update settings");
+
+        let reloaded = ConfigStore::with_path(path.clone()).expect("reload store");
+        assert_eq!(reloaded.get_config().expect("get reloaded").settings, updated);
+
+        let reset = reloaded.reset_to_defaults().expect("reset defaults");
+        assert_eq!(reset.settings, AppSettings::default());
+
+        if let Some(parent) = path.parent() {
+            let _ = fs::remove_dir_all(parent);
+        }
+    }
+
+    #[test]
+    fn backs_up_corrupted_json_and_recovers_defaults() {
+        let path = temp_config_path("corrupt");
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("create parent");
+        }
+        fs::write(&path, "{ invalid json :::").expect("write broken json");
+
+        let store = ConfigStore::with_path(path.clone()).expect("recover store");
+        let cfg = store.get_config().expect("get default");
+        assert_eq!(cfg.settings, AppSettings::default());
+
+        let parent = path.parent().expect("parent");
+        let backups: Vec<_> = fs::read_dir(parent)
+            .expect("read dir")
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with("config.corrupt."))
+            .collect();
+        assert_eq!(backups.len(), 1, "corrupted config backup should exist");
+
+        let _ = fs::remove_dir_all(parent);
+    }
+
+    #[test]
+    fn persists_cleanup_rules_and_validates_performance_profiles() {
+        let path = temp_config_path("rules_profiles");
+        let store = ConfigStore::with_path(path.clone()).expect("init store");
+
+        let saved_rule = store
+            .upsert_cleanup_rule(CleanupRule {
+                id: String::new(),
+                name: "Temp Logs".to_string(),
+                enabled: true,
+                target_path: "/tmp/logs".to_string(),
+                recursive: true,
+                extensions: vec![".LOG".to_string(), "tmp ".to_string(), "log".to_string()],
+                min_age_days: Some(7),
+                min_size_bytes: Some(1024),
+                use_trash: true,
+                skip_locked: true,
+                created_at: 0,
+                updated_at: 0,
+            })
+            .expect("save rule");
+        assert!(!saved_rule.id.is_empty());
+        assert_eq!(saved_rule.extensions, vec!["log", "tmp"]);
+
+        let toggled = store
+            .toggle_cleanup_rule(&saved_rule.id, false)
+            .expect("toggle rule");
+        assert!(!toggled.enabled);
+
+        // Invalid regex must be rejected
+        let bad_profile = store.upsert_performance_profile(PerformanceProfile {
+            id: String::new(),
+            name: "Bad Regex".to_string(),
+            enabled: true,
+            pattern: "[unclosed".to_string(),
+            match_mode: MatchMode::Regex,
+            case_sensitive: false,
+            priority: Some(ProcessPriority::High),
+            affinity_mask: None,
+            notes: None,
+            created_at: 0,
+            updated_at: 0,
+        });
+        assert!(bad_profile.is_err());
+
+        // Realtime priority must be rejected
+        let realtime_profile = store.upsert_performance_profile(PerformanceProfile {
+            id: String::new(),
+            name: "Realtime".to_string(),
+            enabled: true,
+            pattern: "game.exe".to_string(),
+            match_mode: MatchMode::Exact,
+            case_sensitive: false,
+            priority: Some(ProcessPriority::Realtime),
+            affinity_mask: None,
+            notes: None,
+            created_at: 0,
+            updated_at: 0,
+        });
+        assert!(realtime_profile.is_err());
+
+        let saved_profile = store
+            .upsert_performance_profile(PerformanceProfile {
+                id: String::new(),
+                name: "Rust Analyzer Boost".to_string(),
+                enabled: true,
+                pattern: "rust-analyzer".to_string(),
+                match_mode: MatchMode::Substring,
+                case_sensitive: false,
+                priority: Some(ProcessPriority::AboveNormal),
+                affinity_mask: Some(0x0f),
+                notes: Some("Keep responsive".to_string()),
+                created_at: 0,
+                updated_at: 0,
+            })
+            .expect("save profile");
+
+        let reloaded = ConfigStore::with_path(path.clone()).expect("reload");
+        assert_eq!(reloaded.get_cleanup_rules().unwrap().len(), 1);
+        assert_eq!(reloaded.get_performance_profiles().unwrap().len(), 1);
+        assert!(reloaded.delete_cleanup_rule(&saved_rule.id).unwrap());
+        assert!(reloaded
+            .delete_performance_profile(&saved_profile.id)
+            .unwrap());
+
+        if let Some(parent) = path.parent() {
+            let _ = fs::remove_dir_all(parent);
+        }
+    }
+}
