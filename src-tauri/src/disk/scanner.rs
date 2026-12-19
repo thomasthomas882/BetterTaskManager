@@ -295,7 +295,11 @@ impl DiskScanManager {
                 if let Ok(mut guard) = session.tree.write() {
                     if let Some(root) = guard.as_mut() {
                         let key = normalize_lookup_key(&raw_path);
-                        let _ = prune_node_recursive(root, &key);
+                        if let Some((d_size, d_files, d_dirs)) = prune_node_recursive(root, &key) {
+                            saturating_sub_atomic(&session.scanned_bytes, d_size);
+                            saturating_sub_atomic(&session.scanned_files, d_files);
+                            saturating_sub_atomic(&session.scanned_dirs, d_dirs);
+                        }
                     }
                 }
             }
@@ -657,6 +661,18 @@ fn prune_node_recursive(node: &mut InternalNode, target_key: &str) -> Option<(u6
     None
 }
 
+fn saturating_sub_atomic(counter: &AtomicU64, delta: u64) {
+    let mut cur = counter.load(Ordering::Relaxed);
+    while let Err(next) = counter.compare_exchange_weak(
+        cur,
+        cur.saturating_sub(delta),
+        Ordering::Relaxed,
+        Ordering::Relaxed,
+    ) {
+        cur = next;
+    }
+}
+
 fn estimate_size_if_small(path: &Path) -> u64 {
     if let Ok(meta) = fs::symlink_metadata(path) {
         if meta.is_file() {
@@ -715,6 +731,26 @@ mod tests {
         assert_eq!(drilled.breadcrumbs.len(), 2);
         assert_eq!(drilled.node.name, "alpha");
         assert_eq!(drilled.node.children[0].name, "big.dat");
+
+        // Verify pruning updates both tree totals and session atomic summary counters.
+        let session = manager.get_session(&start.scan_id).expect("session");
+        {
+            let mut guard = session.tree.write().expect("tree write");
+            let root_node = guard.as_mut().expect("root node");
+            let alpha_key = normalize_lookup_key(&alpha_path);
+            let (d_size, d_files, d_dirs) =
+                prune_node_recursive(root_node, &alpha_key).expect("prune alpha");
+            assert_eq!((d_size, d_files, d_dirs), (1500, 1, 1));
+            saturating_sub_atomic(&session.scanned_bytes, d_size);
+            saturating_sub_atomic(&session.scanned_files, d_files);
+            saturating_sub_atomic(&session.scanned_dirs, d_dirs);
+            assert_eq!(root_node.size_bytes, 500);
+        }
+        let after = manager.get_progress(&start.scan_id).expect("after progress");
+        assert_eq!(after.scanned_bytes, 500);
+        assert_eq!(after.scanned_files, 2);
+        // scanned_dirs counts root + alpha + beta (3), so pruning alpha leaves root + beta (2).
+        assert_eq!(after.scanned_dirs, 2);
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -1,10 +1,28 @@
+use std::collections::{HashMap, HashSet};
 use std::ptr::null_mut;
 
+use windows_sys::Wdk::Graphics::Direct3D::{
+    D3DKMTCloseAdapter, D3DKMTOpenAdapterFromLuid, D3DKMTQueryAdapterInfo, D3DKMT_ADAPTERADDRESS,
+    D3DKMT_CLOSEADAPTER, D3DKMT_OPENADAPTERFROMLUID, D3DKMT_QUERYADAPTERINFO,
+    KMTQAITYPE_ADAPTERADDRESS,
+};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, HANDLE, HWND, LPARAM,
+    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_SUCCESS,
+    HANDLE, HWND, LPARAM, LUID,
+};
+use windows_sys::Win32::NetworkManagement::IpHelper::{
+    FreeMibTable, GetIfTable2, MIB_IF_TABLE2, MIB_IF_TYPE_LOOPBACK,
+};
+use windows_sys::Win32::NetworkManagement::Ndis::{
+    IfOperStatusUp, MediaConnectStateDisconnected,
 };
 use windows_sys::Win32::Security::{
     GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
+};
+use windows_sys::Win32::System::Performance::{
+    PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
+    PdhOpenQueryW, PdhRemoveCounter, PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA,
+    PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_LARGE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetPriorityClass, GetProcessAffinityMask, OpenProcess, OpenProcessToken,
@@ -18,7 +36,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::error::AppError;
-use crate::models::{PlatformCapabilities, ProcessActionResult, ProcessPriority};
+use crate::models::{
+    NetworkInterfaceStats, NetworkOverview, PlatformCapabilities, ProcessActionResult,
+    ProcessPriority,
+};
 
 struct OwnedHandle(HANDLE);
 
@@ -356,5 +377,341 @@ fn map_win32_error(pid: u32, verb: &str) -> AppError {
             message: format!("Failed to {verb} PID {pid} (Win32 error {other})."),
             code: Some(other as i32),
         },
+    }
+}
+
+fn utf16_slice_to_string(buf: &[u16]) -> String {
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..len])
+}
+
+unsafe fn utf16_ptr_to_string(ptr: *const u16, max_len: usize) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    let mut len = 0usize;
+    while len < max_len && *ptr.add(len) != 0 {
+        len += 1;
+    }
+    let slice = std::slice::from_raw_parts(ptr, len);
+    String::from_utf16_lossy(slice)
+}
+
+#[derive(Default)]
+pub struct WinGpuVramSnapshot {
+    pub by_pci: HashMap<(u32, u32, u32), u64>,
+    pub by_luid: HashMap<(i32, u32), u64>,
+}
+
+/// Queries system-wide GPU dedicated memory usage via Windows PDH
+/// (`\GPU Adapter Memory(*)\Dedicated Usage`) because DXGI's `QueryVideoMemoryInfo`
+/// only returns the current process's VRAM usage.
+pub struct WinGpuVramMonitor {
+    query: PDH_HQUERY,
+    dedicated_counter: PDH_HCOUNTER,
+    luid_to_pci: HashMap<(i32, u32), (u32, u32, u32)>,
+}
+
+impl Drop for WinGpuVramMonitor {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.dedicated_counter.is_null() {
+                PdhRemoveCounter(self.dedicated_counter);
+            }
+            if !self.query.is_null() {
+                PdhCloseQuery(self.query);
+            }
+        }
+    }
+}
+
+impl WinGpuVramMonitor {
+    pub fn new() -> Option<Self> {
+        unsafe {
+            let mut query: PDH_HQUERY = null_mut();
+            if PdhOpenQueryW(std::ptr::null(), 0, &mut query) != ERROR_SUCCESS || query.is_null() {
+                return None;
+            }
+
+            let path: Vec<u16> = r"\GPU Adapter Memory(*)\Dedicated Usage"
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect();
+            let mut counter: PDH_HCOUNTER = null_mut();
+            if PdhAddEnglishCounterW(query, path.as_ptr(), 0, &mut counter) != ERROR_SUCCESS
+                || counter.is_null()
+            {
+                PdhCloseQuery(query);
+                return None;
+            }
+
+            let _ = PdhCollectQueryData(query);
+
+            Some(Self {
+                query,
+                dedicated_counter: counter,
+                luid_to_pci: HashMap::new(),
+            })
+        }
+    }
+
+    pub fn sample(&mut self) -> WinGpuVramSnapshot {
+        let mut snap = WinGpuVramSnapshot::default();
+        if self.query.is_null() || self.dedicated_counter.is_null() {
+            return snap;
+        }
+
+        unsafe {
+            if PdhCollectQueryData(self.query) != ERROR_SUCCESS {
+                return snap;
+            }
+
+            let mut buffer_size: u32 = 0;
+            let mut item_count: u32 = 0;
+            let size_status = PdhGetFormattedCounterArrayW(
+                self.dedicated_counter,
+                PDH_FMT_LARGE,
+                &mut buffer_size,
+                &mut item_count,
+                null_mut(),
+            );
+            if (size_status != PDH_MORE_DATA && size_status != ERROR_SUCCESS)
+                || buffer_size == 0
+                || item_count == 0
+            {
+                return snap;
+            }
+
+            // Allocate u64-aligned storage so casting to PDH_FMT_COUNTERVALUE_ITEM_W is aligned.
+            let words = (buffer_size as usize).div_ceil(std::mem::size_of::<u64>());
+            let mut buffer = vec![0u64; words];
+            let status = PdhGetFormattedCounterArrayW(
+                self.dedicated_counter,
+                PDH_FMT_LARGE,
+                &mut buffer_size,
+                &mut item_count,
+                buffer.as_mut_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>(),
+            );
+            if status != ERROR_SUCCESS || item_count == 0 {
+                return snap;
+            }
+
+            let items = std::slice::from_raw_parts(
+                buffer.as_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>(),
+                item_count as usize,
+            );
+            for item in items {
+                let cstatus = item.FmtValue.CStatus;
+                if cstatus != PDH_CSTATUS_VALID_DATA && cstatus != PDH_CSTATUS_NEW_DATA {
+                    continue;
+                }
+                let raw = item.FmtValue.Anonymous.largeValue;
+                if raw < 0 {
+                    continue;
+                }
+                let name = utf16_ptr_to_string(item.szName, 512);
+                if let Some(luid) = crate::platform::parse_pdh_luid(&name) {
+                    let entry = snap.by_luid.entry(luid).or_insert(0);
+                    *entry = entry.saturating_add(raw as u64);
+                }
+            }
+        }
+
+        for (&(high, low), &bytes) in &snap.by_luid {
+            let pci = if let Some(&cached) = self.luid_to_pci.get(&(high, low)) {
+                Some(cached)
+            } else if let Some(resolved) = query_pci_for_luid(high, low) {
+                self.luid_to_pci.insert((high, low), resolved);
+                Some(resolved)
+            } else {
+                None
+            };
+            if let Some(pci_key) = pci {
+                let entry = snap.by_pci.entry(pci_key).or_insert(0);
+                *entry = entry.saturating_add(bytes);
+            }
+        }
+
+        snap
+    }
+}
+
+fn query_pci_for_luid(high: i32, low: u32) -> Option<(u32, u32, u32)> {
+    unsafe {
+        let mut open = D3DKMT_OPENADAPTERFROMLUID {
+            AdapterLuid: LUID {
+                LowPart: low,
+                HighPart: high,
+            },
+            hAdapter: 0,
+        };
+        if D3DKMTOpenAdapterFromLuid(&mut open) < 0 || open.hAdapter == 0 {
+            return None;
+        }
+
+        let mut addr = D3DKMT_ADAPTERADDRESS::default();
+        let mut info = D3DKMT_QUERYADAPTERINFO {
+            hAdapter: open.hAdapter,
+            Type: KMTQAITYPE_ADAPTERADDRESS,
+            pPrivateDriverData: (&mut addr as *mut D3DKMT_ADAPTERADDRESS).cast(),
+            PrivateDriverDataSize: std::mem::size_of::<D3DKMT_ADAPTERADDRESS>() as u32,
+        };
+        let status = D3DKMTQueryAdapterInfo(&mut info);
+
+        let close = D3DKMT_CLOSEADAPTER {
+            hAdapter: open.hAdapter,
+        };
+        let _ = D3DKMTCloseAdapter(&close);
+
+        if status >= 0 {
+            Some((addr.BusNumber, addr.DeviceNumber, addr.FunctionNumber))
+        } else {
+            None
+        }
+    }
+}
+
+struct MibTableGuard(*mut MIB_IF_TABLE2);
+
+impl Drop for MibTableGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                FreeMibTable(self.0.cast());
+            }
+        }
+    }
+}
+
+/// Native Windows network sampler using `GetIfTable2` to exclude NDIS lightweight
+/// filters (e.g. Npcap) while retaining active Layer-3 VPN interfaces such as Tailscale.
+pub struct WinNetworkMonitor {
+    prev_counters: HashMap<u64, (u64, u64)>,
+}
+
+impl WinNetworkMonitor {
+    pub fn new() -> Self {
+        let mut monitor = Self {
+            prev_counters: HashMap::new(),
+        };
+        let _ = monitor.sample(1.0, true);
+        monitor
+    }
+
+    pub fn sample(&mut self, elapsed_secs: f64, zero_rates: bool) -> NetworkOverview {
+        let mut table_ptr: *mut MIB_IF_TABLE2 = null_mut();
+        let ret = unsafe { GetIfTable2(&mut table_ptr) };
+        if ret != ERROR_SUCCESS || table_ptr.is_null() {
+            return NetworkOverview {
+                total_rx_bytes_per_sec: 0,
+                total_tx_bytes_per_sec: 0,
+                interfaces: Vec::new(),
+            };
+        }
+        let _guard = MibTableGuard(table_ptr);
+
+        let safe_elapsed = elapsed_secs.max(0.25);
+        let mut seen_luids = HashSet::new();
+        let mut next_prev = HashMap::new();
+        let mut entries: Vec<(bool, NetworkInterfaceStats)> = Vec::new();
+        let mut has_hardware = false;
+
+        unsafe {
+            let num_entries = (*table_ptr).NumEntries as usize;
+            let base = (*table_ptr).Table.as_ptr();
+            for i in 0..num_entries {
+                let row = &*base.add(i);
+                let flags = row.InterfaceAndOperStatusFlags._bitfield;
+                let is_hardware = (flags & 0x01) != 0;
+                let is_filter = (flags & 0x02) != 0;
+                if is_filter {
+                    continue;
+                }
+                if row.OperStatus != IfOperStatusUp
+                    || row.MediaConnectState == MediaConnectStateDisconnected
+                {
+                    continue;
+                }
+                if row.Type == MIB_IF_TYPE_LOOPBACK {
+                    continue;
+                }
+
+                let alias = utf16_slice_to_string(&row.Alias);
+                let description = utf16_slice_to_string(&row.Description);
+                if alias.trim().is_empty()
+                    || crate::platform::is_ignored_windows_network(
+                        &alias,
+                        &description,
+                        is_hardware,
+                        row.InOctets,
+                        row.OutOctets,
+                    )
+                {
+                    continue;
+                }
+
+                let luid_val = row.InterfaceLuid.Value;
+                if !seen_luids.insert(luid_val) {
+                    continue;
+                }
+
+                let (rx_bps, tx_bps) = if zero_rates {
+                    (0, 0)
+                } else if let Some(&(prev_in, prev_out)) = self.prev_counters.get(&luid_val) {
+                    let rx = (row.InOctets.saturating_sub(prev_in) as f64 / safe_elapsed).round()
+                        as u64;
+                    let tx = (row.OutOctets.saturating_sub(prev_out) as f64 / safe_elapsed).round()
+                        as u64;
+                    (rx, tx)
+                } else {
+                    (0, 0)
+                };
+
+                next_prev.insert(luid_val, (row.InOctets, row.OutOctets));
+                if is_hardware {
+                    has_hardware = true;
+                }
+
+                entries.push((
+                    is_hardware,
+                    NetworkInterfaceStats {
+                        name: alias,
+                        rx_bytes_per_sec: rx_bps,
+                        tx_bytes_per_sec: tx_bps,
+                        total_rx_bytes: row.InOctets,
+                        total_tx_bytes: row.OutOctets,
+                    },
+                ));
+            }
+        }
+
+        self.prev_counters = next_prev;
+
+        let mut total_rx_bps: u64 = 0;
+        let mut total_tx_bps: u64 = 0;
+        let mut interfaces = Vec::with_capacity(entries.len());
+        for (is_hw, iface) in entries {
+            if !has_hardware || is_hw {
+                total_rx_bps = total_rx_bps.saturating_add(iface.rx_bytes_per_sec);
+                total_tx_bps = total_tx_bps.saturating_add(iface.tx_bytes_per_sec);
+            }
+            interfaces.push(iface);
+        }
+
+        interfaces.sort_by(|a, b| {
+            (b.rx_bytes_per_sec + b.tx_bytes_per_sec)
+                .cmp(&(a.rx_bytes_per_sec + a.tx_bytes_per_sec))
+                .then_with(|| {
+                    (b.total_rx_bytes + b.total_tx_bytes)
+                        .cmp(&(a.total_rx_bytes + a.total_tx_bytes))
+                })
+                .then_with(|| a.name.cmp(&b.name))
+        });
+
+        NetworkOverview {
+            total_rx_bytes_per_sec: total_rx_bps,
+            total_tx_bytes_per_sec: total_tx_bps,
+            interfaces,
+        }
     }
 }

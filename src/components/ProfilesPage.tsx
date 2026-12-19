@@ -252,8 +252,32 @@ export function ProfilesPage({
     return { items, regexError };
   }, [editing, processes]);
 
+  const openTemplate = (template: {
+    name: string;
+    pattern: string;
+    matchMode: MatchMode;
+    priority: ProcessPriority;
+    notes: string;
+  }) => {
+    setEditing({
+      id: "",
+      name: template.name,
+      enabled: true,
+      pattern: template.pattern,
+      matchMode: template.matchMode,
+      caseSensitive: false,
+      priority: template.priority,
+      affinityMask: defaultAllCoresMask(logicalCores),
+      notes: template.notes,
+      createdAt: 0,
+      updatedAt: 0,
+    });
+    setEnableAffinity(false);
+    setFormError(null);
+  };
+
   return (
-    <div className="p-5 flex flex-col gap-4 max-w-[1600px] mx-auto w-full">
+    <div className="p-5 flex flex-col gap-4 w-full">
       {/* Watcher Control Bar */}
       <section className="surface-card rounded-lg p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
@@ -328,7 +352,7 @@ export function ProfilesPage({
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
         {/* Saved Profile Rules */}
         <section className="xl:col-span-7 surface-card rounded-lg p-4 flex flex-col gap-3">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
               <Sliders className="w-3.5 h-3.5 text-sky-400" />
               <span>Performance Profile Rules ({profiles.length})</span>
@@ -338,9 +362,62 @@ export function ProfilesPage({
             </span>
           </div>
 
+          <div className="flex flex-wrap items-center gap-2 pb-1 border-b border-[var(--border-subtle)]">
+            <span className="text-[11px] text-[var(--text-muted)]">
+              Starter templates:
+            </span>
+            <button
+              type="button"
+              onClick={() =>
+                openTemplate({
+                  name: "Background Indexer Throttle",
+                  pattern: "SearchIndexer",
+                  matchMode: "substring",
+                  priority: "idle",
+                  notes: "Keeps background search indexing from competing with foreground tasks.",
+                })
+              }
+              className="h-7 px-2.5 rounded text-[11px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            >
+              + Indexer Throttle
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                openTemplate({
+                  name: "Browser Background Limiter",
+                  pattern: "^(chrome|msedge|brave)\\.exe$",
+                  matchMode: "regex",
+                  priority: "below_normal",
+                  notes: "Lowers scheduling priority for Chromium-based browser processes.",
+                })
+              }
+              className="h-7 px-2.5 rounded text-[11px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            >
+              + Browser Limiter
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                openTemplate({
+                  name: "Game / Active App Boost",
+                  pattern: "game.exe",
+                  matchMode: "exact",
+                  priority: "high",
+                  notes: "Replace game.exe with your target executable name before saving.",
+                })
+              }
+              className="h-7 px-2.5 rounded text-[11px] bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            >
+              + Game / App Boost
+            </button>
+          </div>
+
           {profiles.length === 0 ? (
-            <div className="py-10 text-center text-xs text-[var(--text-muted)]">
-              No performance profiles configured yet. Create a rule to automatically apply process priority and CPU core affinity.
+            <div className="py-8 text-center text-xs text-[var(--text-muted)]">
+              No performance profiles configured yet. Pick a starter template above or click{" "}
+              <strong className="text-[var(--text-primary)]">New Profile</strong>{" "}
+              to automatically apply process priority and CPU core affinity.
             </div>
           ) : (
             <div className="flex flex-col gap-2.5">

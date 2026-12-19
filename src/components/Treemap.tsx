@@ -58,7 +58,7 @@ export function Treemap({
   return (
     <div
       ref={containerRef}
-      className="relative w-full h-[320px] rounded-md overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-elevated)] select-none"
+      className="relative w-full h-[340px] xl:h-[380px] rounded-md overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-elevated)] select-none"
       onMouseLeave={() => setHovered(null)}
     >
       {rects.length === 0 ? (
@@ -105,9 +105,9 @@ export function Treemap({
                 width: w,
                 height: h,
                 backgroundColor: r.color,
-                opacity: isHovered ? 0.96 : 0.86,
+                opacity: isHovered ? 0.96 : 0.88,
               }}
-              className={`absolute rounded-[3px] text-left p-1.5 overflow-hidden transition-opacity cursor-pointer border ${
+              className={`absolute flex flex-col items-start justify-start rounded-[3px] text-left p-2 overflow-hidden transition-opacity cursor-pointer border ${
                 isSelected
                   ? "border-white ring-1 ring-white/80 z-10"
                   : isHovered
@@ -116,12 +116,12 @@ export function Treemap({
               }`}
             >
               {showTitle && (
-                <div className="text-[11px] font-medium text-white leading-tight truncate drop-shadow-sm">
+                <div className="w-full text-[11px] font-medium text-white leading-tight truncate drop-shadow-sm">
                   {r.node.name}
                 </div>
               )}
               {showSize && (
-                <div className="text-[10px] font-mono-num text-white/85 mt-0.5 truncate">
+                <div className="w-full text-[10px] font-mono-num text-white/85 mt-0.5 truncate">
                   {formatBytes(r.node.sizeBytes)} ({formatPercent(r.percentOfParent, 1)})
                 </div>
               )}

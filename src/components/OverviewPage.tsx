@@ -51,7 +51,7 @@ export function OverviewPage({
     .slice(0, 5);
 
   return (
-    <div className="p-5 flex flex-col gap-4 max-w-[1600px] mx-auto w-full">
+    <div className="p-5 flex flex-col gap-4 w-full">
       {/* Primary 2x2 Telemetry Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {/* CPU Card */}
@@ -231,36 +231,41 @@ export function OverviewPage({
             ]}
           />
 
-          <div className="pt-1 border-t border-[var(--border-subtle)] flex flex-col gap-2 max-h-36 overflow-y-auto pr-1">
-            {system.disk.volumes.slice(0, 6).map((vol) => (
-              <div key={vol.mountPoint} className="text-xs">
-                <div className="flex items-center justify-between gap-2 mb-1">
-                  <span className="font-medium text-[var(--text-primary)] truncate">
-                    {vol.mountPoint}{" "}
-                    <span className="text-[var(--text-muted)] font-normal">
-                      {vol.name !== vol.mountPoint ? `(${vol.name})` : ""} •{" "}
-                      {vol.fileSystem || "FS"} • {vol.kind}
+          <div className="pt-1 border-t border-[var(--border-subtle)] flex flex-col gap-2 max-h-64 overflow-y-auto pr-1">
+            {system.disk.volumes.map((vol) => {
+              const showKind =
+                vol.kind && vol.kind.toLowerCase() !== "unknown";
+              return (
+                <div key={vol.mountPoint} className="text-xs">
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <span className="font-medium text-[var(--text-primary)] truncate">
+                      {vol.mountPoint}{" "}
+                      <span className="text-[var(--text-muted)] font-normal">
+                        {vol.name !== vol.mountPoint ? `(${vol.name}) ` : ""}•{" "}
+                        {vol.fileSystem || "FS"}
+                        {showKind ? ` • ${vol.kind}` : ""}
+                      </span>
                     </span>
-                  </span>
-                  <span className="font-mono-num text-[var(--text-secondary)] shrink-0">
-                    {formatBytes(vol.usedBytes)} / {formatBytes(vol.totalBytes)} (
-                    {Math.round(vol.usagePercent)}%)
-                  </span>
+                    <span className="font-mono-num text-[var(--text-secondary)] shrink-0">
+                      {formatBytes(vol.usedBytes)} / {formatBytes(vol.totalBytes)} (
+                      {Math.round(vol.usagePercent)}%)
+                    </span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-slate-500/20 overflow-hidden">
+                    <div
+                      className="h-full rounded-full transition-all duration-300"
+                      style={{
+                        width: `${Math.min(100, vol.usagePercent)}%`,
+                        backgroundColor:
+                          vol.usagePercent > 90
+                            ? "var(--accent-danger)"
+                            : "var(--accent-disk)",
+                      }}
+                    />
+                  </div>
                 </div>
-                <div className="h-1.5 rounded-full bg-slate-500/20 overflow-hidden">
-                  <div
-                    className="h-full rounded-full transition-all duration-300"
-                    style={{
-                      width: `${Math.min(100, vol.usagePercent)}%`,
-                      backgroundColor:
-                        vol.usagePercent > 90
-                          ? "var(--accent-danger)"
-                          : "var(--accent-disk)",
-                    }}
-                  />
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
 
@@ -310,8 +315,8 @@ export function OverviewPage({
             ]}
           />
 
-          <div className="pt-1 border-t border-[var(--border-subtle)] flex flex-col gap-1.5 max-h-36 overflow-y-auto pr-1">
-            {system.network.interfaces.slice(0, 5).map((iface) => (
+          <div className="pt-1 border-t border-[var(--border-subtle)] flex flex-col gap-1.5 max-h-48 overflow-y-auto pr-1">
+            {system.network.interfaces.slice(0, 8).map((iface) => (
               <div
                 key={iface.name}
                 className="flex items-center justify-between gap-3 px-2.5 py-1.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs"

@@ -1,19 +1,23 @@
+use std::collections::HashSet;
 use std::sync::mpsc as std_mpsc;
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use sysinfo::{
-    CpuRefreshKind, DiskRefreshKind, Disks, Gpus, MemoryRefreshKind, Networks, Pid,
-    ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, RefreshKind, System, UpdateKind, Users,
+    CpuRefreshKind, DiskRefreshKind, Disks, Gpus, MemoryRefreshKind, Pid, ProcessRefreshKind,
+    ProcessStatus, ProcessesToUpdate, RefreshKind, System, UpdateKind, Users,
 };
+#[cfg(not(target_os = "windows"))]
+use sysinfo::Networks;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::error::AppError;
 use crate::models::{
-    CoreUsage, CpuOverview, DiskIoOverview, GpuInfo, HostInfo, MemoryOverview,
-    NetworkInterfaceStats, NetworkOverview, ProcessDetails, ProcessSummary, SystemOverview,
-    TelemetrySnapshot, VolumeInfo,
+    CoreUsage, CpuOverview, DiskIoOverview, GpuInfo, HostInfo, MemoryOverview, ProcessDetails,
+    ProcessSummary, SystemOverview, TelemetrySnapshot, VolumeInfo,
 };
+#[cfg(not(target_os = "windows"))]
+use crate::models::{NetworkInterfaceStats, NetworkOverview};
 use crate::platform;
 
 enum MonitorRequest {
@@ -131,10 +135,18 @@ impl MonitorHandle {
 pub struct SystemMonitor {
     system: System,
     disks: Disks,
+    #[cfg(not(target_os = "windows"))]
     networks: Networks,
     gpus: Option<Gpus>,
     users: Option<Users>,
     last_sample_at: Instant,
+    seen_pids: HashSet<u32>,
+    seen_disks: HashSet<String>,
+    has_sampled: bool,
+    #[cfg(target_os = "windows")]
+    win_gpu_vram: Option<platform::WinGpuVramMonitor>,
+    #[cfg(target_os = "windows")]
+    win_network: platform::WinNetworkMonitor,
 }
 
 impl SystemMonitor {
@@ -157,6 +169,7 @@ impl SystemMonitor {
 
         let disks = Disks::new_with_refreshed_list_specifics(
             DiskRefreshKind::nothing()
+                .with_kind()
                 .with_storage()
                 .with_io_usage(),
         )
@@ -165,6 +178,7 @@ impl SystemMonitor {
             code: None,
         })?;
 
+        #[cfg(not(target_os = "windows"))]
         let networks = Networks::new_with_refreshed_list().map_err(|err| AppError::OsError {
             message: format!("Failed to initialize network telemetry: {err}"),
             code: None,
@@ -173,16 +187,35 @@ impl SystemMonitor {
         let gpus = Gpus::new_with_refreshed_list().ok();
         let users = Users::new_with_refreshed_list().ok();
 
+        let seen_pids: HashSet<u32> = system.processes().keys().map(|p| p.as_u32()).collect();
+        let seen_disks: HashSet<String> = disks
+            .iter()
+            .map(|d| d.mount_point().to_string_lossy().into_owned())
+            .collect();
+
+        #[cfg(target_os = "windows")]
+        let win_gpu_vram = platform::WinGpuVramMonitor::new();
+        #[cfg(target_os = "windows")]
+        let win_network = platform::WinNetworkMonitor::new();
+
         // Warmup baseline so initial CPU/disk/network diffs are meaningful on the first UI sample.
         std::thread::sleep(Duration::from_millis(120));
 
         Ok(Self {
             system,
             disks,
+            #[cfg(not(target_os = "windows"))]
             networks,
             gpus,
             users,
             last_sample_at: Instant::now() - Duration::from_millis(120),
+            seen_pids,
+            seen_disks,
+            has_sampled: false,
+            #[cfg(target_os = "windows")]
+            win_gpu_vram,
+            #[cfg(target_os = "windows")]
+            win_network,
         })
     }
 
@@ -220,8 +253,9 @@ impl SystemMonitor {
         let elapsed_secs = now
             .saturating_duration_since(self.last_sample_at)
             .as_secs_f64()
-            .max(0.05);
+            .max(0.25);
         self.last_sample_at = now;
+        let zero_rates = !self.has_sampled;
 
         self.system.refresh_cpu_all();
         self.system.refresh_memory();
@@ -233,9 +267,11 @@ impl SystemMonitor {
         self.disks.refresh_specifics(
             true,
             DiskRefreshKind::nothing()
+                .with_kind()
                 .with_storage()
                 .with_io_usage(),
         );
+        #[cfg(not(target_os = "windows"))]
         self.networks.refresh(true);
         if let Some(gpus) = &mut self.gpus {
             gpus.refresh(true);
@@ -245,14 +281,23 @@ impl SystemMonitor {
         let logical_cores = self.system.cpus().len().max(1);
 
         let mut processes = Vec::with_capacity(self.system.processes().len());
+        let mut next_seen_pids = HashSet::with_capacity(self.system.processes().len());
         let mut proc_read_bps_sum: u64 = 0;
         let mut proc_write_bps_sum: u64 = 0;
 
         for (pid, proc_) in self.system.processes() {
             let pid_u32 = pid.as_u32();
+            next_seen_pids.insert(pid_u32);
+            let is_new_proc = zero_rates || !self.seen_pids.contains(&pid_u32);
             let disk = proc_.disk_usage();
-            let read_bps = (disk.read_bytes as f64 / elapsed_secs).round() as u64;
-            let write_bps = (disk.written_bytes as f64 / elapsed_secs).round() as u64;
+            let (read_bps, write_bps) = if is_new_proc {
+                (0, 0)
+            } else {
+                (
+                    (disk.read_bytes as f64 / elapsed_secs).round() as u64,
+                    (disk.written_bytes as f64 / elapsed_secs).round() as u64,
+                )
+            };
             proc_read_bps_sum = proc_read_bps_sum.saturating_add(read_bps);
             proc_write_bps_sum = proc_write_bps_sum.saturating_add(write_bps);
 
@@ -293,6 +338,7 @@ impl SystemMonitor {
                 run_time_secs: proc_.run_time(),
             });
         }
+        self.seen_pids = next_seen_pids;
 
         processes.sort_by(|a, b| {
             b.cpu_percent
@@ -359,6 +405,7 @@ impl SystemMonitor {
             swap_usage_percent,
         };
 
+        let mut next_seen_disks = HashSet::with_capacity(self.disks.len());
         let mut vol_read_sum: u64 = 0;
         let mut vol_write_sum: u64 = 0;
         let mut volumes: Vec<VolumeInfo> = self
@@ -374,13 +421,22 @@ impl SystemMonitor {
                 } else {
                     0.0
                 };
+                let mount_point = d.mount_point().to_string_lossy().into_owned();
+                let is_new_disk = zero_rates || !self.seen_disks.contains(&mount_point);
+                next_seen_disks.insert(mount_point.clone());
+
                 let io = d.usage();
-                let read_bps = (io.read_bytes as f64 / elapsed_secs).round() as u64;
-                let write_bps = (io.written_bytes as f64 / elapsed_secs).round() as u64;
+                let (read_bps, write_bps) = if is_new_disk {
+                    (0, 0)
+                } else {
+                    (
+                        (io.read_bytes as f64 / elapsed_secs).round() as u64,
+                        (io.written_bytes as f64 / elapsed_secs).round() as u64,
+                    )
+                };
                 vol_read_sum = vol_read_sum.saturating_add(read_bps);
                 vol_write_sum = vol_write_sum.saturating_add(write_bps);
 
-                let mount_point = d.mount_point().to_string_lossy().into_owned();
                 let raw_name = d.name().to_string_lossy().into_owned();
                 let name = if raw_name.is_empty() {
                     mount_point.clone()
@@ -403,6 +459,7 @@ impl SystemMonitor {
                 }
             })
             .collect();
+        self.seen_disks = next_seen_disks;
         volumes.sort_by(|a, b| a.mount_point.cmp(&b.mount_point));
 
         // On virtualized disks/containers where block device counters remain 0,
@@ -421,74 +478,118 @@ impl SystemMonitor {
             volumes,
         };
 
-        let mut total_rx_bps: u64 = 0;
-        let mut total_tx_bps: u64 = 0;
-        let mut interfaces: Vec<NetworkInterfaceStats> = self
-            .networks
-            .iter()
-            .filter_map(|(iface_os, data)| {
-                let name = iface_os.to_string_lossy().into_owned();
-                let rx_bps = (data.received() as f64 / elapsed_secs).round() as u64;
-                let tx_bps = (data.transmitted() as f64 / elapsed_secs).round() as u64;
-                let total_rx = data.total_received();
-                let total_tx = data.total_transmitted();
-                let is_loopback = name == "lo" || name.starts_with("Loopback");
-                if is_loopback && total_rx == 0 && total_tx == 0 {
-                    return None;
-                }
-                if !is_loopback {
-                    total_rx_bps = total_rx_bps.saturating_add(rx_bps);
-                    total_tx_bps = total_tx_bps.saturating_add(tx_bps);
-                }
-                Some(NetworkInterfaceStats {
-                    name,
-                    rx_bytes_per_sec: rx_bps,
-                    tx_bytes_per_sec: tx_bps,
-                    total_rx_bytes: total_rx,
-                    total_tx_bytes: total_tx,
-                })
-            })
-            .collect();
-        interfaces.sort_by(|a, b| {
-            (b.rx_bytes_per_sec + b.tx_bytes_per_sec)
-                .cmp(&(a.rx_bytes_per_sec + a.tx_bytes_per_sec))
-                .then_with(|| (b.total_rx_bytes + b.total_tx_bytes).cmp(&(a.total_rx_bytes + a.total_tx_bytes)))
-                .then_with(|| a.name.cmp(&b.name))
-        });
+        #[cfg(target_os = "windows")]
+        let network = self.win_network.sample(elapsed_secs, zero_rates);
 
-        let network = NetworkOverview {
-            total_rx_bytes_per_sec: total_rx_bps,
-            total_tx_bytes_per_sec: total_tx_bps,
-            interfaces,
+        #[cfg(not(target_os = "windows"))]
+        let network = {
+            let mut total_rx_bps: u64 = 0;
+            let mut total_tx_bps: u64 = 0;
+            let mut interfaces: Vec<NetworkInterfaceStats> = self
+                .networks
+                .iter()
+                .filter_map(|(iface_os, data)| {
+                    let name = iface_os.to_string_lossy().into_owned();
+                    let (rx_bps, tx_bps) = if zero_rates {
+                        (0, 0)
+                    } else {
+                        (
+                            (data.received() as f64 / elapsed_secs).round() as u64,
+                            (data.transmitted() as f64 / elapsed_secs).round() as u64,
+                        )
+                    };
+                    let total_rx = data.total_received();
+                    let total_tx = data.total_transmitted();
+                    let is_loopback = name == "lo" || name.starts_with("Loopback");
+                    if is_loopback && total_rx == 0 && total_tx == 0 {
+                        return None;
+                    }
+                    if !is_loopback {
+                        total_rx_bps = total_rx_bps.saturating_add(rx_bps);
+                        total_tx_bps = total_tx_bps.saturating_add(tx_bps);
+                    }
+                    Some(NetworkInterfaceStats {
+                        name,
+                        rx_bytes_per_sec: rx_bps,
+                        tx_bytes_per_sec: tx_bps,
+                        total_rx_bytes: total_rx,
+                        total_tx_bytes: total_tx,
+                    })
+                })
+                .collect();
+            interfaces.sort_by(|a, b| {
+                (b.rx_bytes_per_sec + b.tx_bytes_per_sec)
+                    .cmp(&(a.rx_bytes_per_sec + a.tx_bytes_per_sec))
+                    .then_with(|| {
+                        (b.total_rx_bytes + b.total_tx_bytes)
+                            .cmp(&(a.total_rx_bytes + a.total_tx_bytes))
+                    })
+                    .then_with(|| a.name.cmp(&b.name))
+            });
+
+            NetworkOverview {
+                total_rx_bytes_per_sec: total_rx_bps,
+                total_tx_bytes_per_sec: total_tx_bps,
+                interfaces,
+            }
         };
+
+        #[cfg(target_os = "windows")]
+        let win_vram = self
+            .win_gpu_vram
+            .as_mut()
+            .map(|m| m.sample())
+            .unwrap_or_default();
 
         let gpus = self
             .gpus
             .as_ref()
             .map(|list| {
                 list.iter()
-                    .map(|g| GpuInfo {
-                        name: g
-                            .model()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or("Unknown GPU")
-                            .to_string(),
-                        vendor: g
-                            .vendor()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or("Unknown")
-                            .to_string(),
-                        usage_percent: g.usage().map(|v| v.clamp(0.0, 100.0)),
-                        used_memory_bytes: g.used_memory(),
-                        total_memory_bytes: g.total_memory(),
+                    .map(|g| {
+                        #[cfg(target_os = "windows")]
+                        let used_memory_bytes = {
+                            let pci = g.pci();
+                            win_vram
+                                .by_pci
+                                .get(&(pci.bus, pci.device, pci.function))
+                                .copied()
+                                .or_else(|| {
+                                    if list.len() == 1 {
+                                        win_vram.by_luid.values().copied().max()
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .or_else(|| g.used_memory())
+                        };
+                        #[cfg(not(target_os = "windows"))]
+                        let used_memory_bytes = g.used_memory();
+
+                        GpuInfo {
+                            name: g
+                                .model()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("Unknown GPU")
+                                .to_string(),
+                            vendor: g
+                                .vendor()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("Unknown")
+                                .to_string(),
+                            usage_percent: g.usage().map(|v| v.clamp(0.0, 100.0)),
+                            used_memory_bytes,
+                            total_memory_bytes: g.total_memory(),
+                        }
                     })
                     .collect()
             })
             .unwrap_or_default();
 
         let process_count = processes.len();
+        self.has_sampled = true;
 
         TelemetrySnapshot {
             system: SystemOverview {

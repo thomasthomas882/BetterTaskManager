@@ -72,6 +72,11 @@ pub fn is_protected_system_path(path: &Path) -> bool {
                 | "\\programdata\\microsoft"
                 | "\\$recycle.bin"
                 | "\\system volume information"
+                | "\\pagefile.sys"
+                | "\\hiberfil.sys"
+                | "\\swapfile.sys"
+                | "\\recovery"
+                | "\\boot"
                 | "\\users"
         )
     }

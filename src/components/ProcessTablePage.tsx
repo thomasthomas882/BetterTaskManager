@@ -131,10 +131,16 @@ function compareProcesses(
       break;
     }
   }
-  if (cmp === 0) {
-    cmp = a.pid - b.pid;
+  if (cmp !== 0) {
+    return dir === "asc" ? cmp : -cmp;
   }
-  return dir === "asc" ? cmp : -cmp;
+  if (key !== "memory" && a.memoryBytes !== b.memoryBytes) {
+    return b.memoryBytes - a.memoryBytes;
+  }
+  if (key !== "cpu" && a.cpuPercent !== b.cpuPercent) {
+    return b.cpuPercent - a.cpuPercent;
+  }
+  return a.pid - b.pid;
 }
 
 export function ProcessTablePage({
@@ -621,8 +627,8 @@ export function ProcessTablePage({
       ? "minmax(135px, 1.6fr) 54px 70px 60px 72px 84px 52px 88px 54px"
       : "minmax(150px, 1.8fr) 56px 74px 62px 76px 88px 94px 56px"
     : showGpuCol
-      ? "minmax(220px, 2.2fr) 70px 88px 76px 90px 110px 72px 104px 68px"
-      : "minmax(240px, 2.3fr) 70px 88px 76px 92px 114px 108px 68px";
+      ? "minmax(220px, 1.8fr) 74px 92px 80px 96px 116px 76px 110px 72px"
+      : "minmax(240px, 1.9fr) 74px 92px 80px 98px 120px 114px 72px";
 
   const activeDetails = details && details.summary.pid === selectedPid ? details : null;
   const inspectSummary = selectedSummary ?? activeDetails?.summary ?? null;
@@ -982,7 +988,7 @@ export function ProcessTablePage({
                               requestTerminate(p, false);
                             }}
                             title="End Task (Graceful close)"
-                            className="w-6 h-6 rounded inline-flex items-center justify-center text-[var(--text-muted)] hover:text-amber-500 hover:bg-amber-500/12 opacity-75 group-hover:opacity-100 cursor-pointer"
+                            className="w-6 h-6 rounded inline-flex items-center justify-center text-[var(--text-secondary)] hover:text-amber-500 hover:bg-amber-500/12 opacity-85 group-hover:opacity-100 cursor-pointer"
                           >
                             <Square className="w-3 h-3" />
                           </button>
@@ -993,7 +999,7 @@ export function ProcessTablePage({
                               requestTerminate(p, true);
                             }}
                             title="Force Kill"
-                            className="w-6 h-6 rounded inline-flex items-center justify-center text-[var(--text-muted)] hover:text-rose-500 hover:bg-rose-500/12 opacity-75 group-hover:opacity-100 cursor-pointer"
+                            className="w-6 h-6 rounded inline-flex items-center justify-center text-[var(--text-secondary)] hover:text-rose-500 hover:bg-rose-500/12 opacity-85 group-hover:opacity-100 cursor-pointer"
                           >
                             <Skull className="w-3.5 h-3.5" />
                           </button>

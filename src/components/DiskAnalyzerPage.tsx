@@ -77,6 +77,39 @@ const EMPTY_RULE_FORM: CleanupRule = {
   updatedAt: 0,
 };
 
+const PROTECTED_DISK_NAMES = new Set([
+  "$recycle.bin",
+  "system volume information",
+  "pagefile.sys",
+  "hiberfil.sys",
+  "swapfile.sys",
+]);
+
+const PROTECTED_ROOT_DIRS = new Set([
+  "windows",
+  "program files",
+  "program files (x86)",
+  "users",
+  "recovery",
+  "boot",
+]);
+
+function isProtectedDiskItem(node: DiskTreeNode): boolean {
+  const nameLower = node.name.trim().toLowerCase();
+  if (PROTECTED_DISK_NAMES.has(nameLower)) {
+    return true;
+  }
+  const normalized = node.path.replace(/\//g, "\\").replace(/\\+$/, "").toLowerCase();
+  if (/^[a-z]:$/.test(normalized)) {
+    return true;
+  }
+  const parts = normalized.split("\\").filter(Boolean);
+  if (parts.length === 2 && /^[a-z]:$/.test(parts[0]) && PROTECTED_ROOT_DIRS.has(parts[1])) {
+    return true;
+  }
+  return false;
+}
+
 export function DiskAnalyzerPage({
   volumes,
   rules,
@@ -231,6 +264,9 @@ export function DiskAnalyzerPage({
       onNotify("success", "Moved to Recycle Bin / Trash", trashTarget.name);
       if (subtree) {
         await loadSubtree(subtree.scanId, subtree.currentPath);
+        void getDiskScanProgress(subtree.scanId)
+          .then(setScanProgress)
+          .catch(() => {});
       }
       setTrashTarget(null);
     } catch (err) {
@@ -391,6 +427,9 @@ export function DiskAnalyzerPage({
       );
       if (subtree) {
         await loadSubtree(subtree.scanId, subtree.currentPath);
+        void getDiskScanProgress(subtree.scanId)
+          .then(setScanProgress)
+          .catch(() => {});
       }
     } catch (err) {
       onNotify("error", "Cleanup execution failed", parseAppError(err).message);
@@ -403,7 +442,7 @@ export function DiskAnalyzerPage({
   const parentTotalBytes = Math.max(1, subtree?.node.sizeBytes ?? 1);
 
   return (
-    <div className="p-5 flex flex-col gap-4 max-w-[1600px] mx-auto w-full">
+    <div className="p-5 flex flex-col gap-4 w-full">
       {/* Sub-navigation */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-xs">
@@ -698,14 +737,16 @@ export function DiskAnalyzerPage({
                       <FolderOpen className="w-3.5 h-3.5" />
                       <span>Reveal</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setTrashTarget(selectedNode)}
-                      className="h-7 px-2.5 rounded bg-rose-500/15 border border-rose-500/35 text-rose-500 hover:bg-rose-500/25 inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Trash</span>
-                    </button>
+                    {!isProtectedDiskItem(selectedNode) && (
+                      <button
+                        type="button"
+                        onClick={() => setTrashTarget(selectedNode)}
+                        className="h-7 px-2.5 rounded bg-rose-500/15 border border-rose-500/35 text-rose-500 hover:bg-rose-500/25 inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Trash</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               )}
@@ -826,17 +867,19 @@ export function DiskAnalyzerPage({
                               >
                                 <FolderOpen className="w-3.5 h-3.5" />
                               </button>
-                              <button
-                                type="button"
-                                title="Move to Trash / Recycle Bin"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setTrashTarget(child);
-                                }}
-                                className="w-6 h-6 rounded inline-flex items-center justify-center text-[var(--text-muted)] hover:text-rose-500 hover:bg-rose-500/15 cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
+                              {!isProtectedDiskItem(child) && (
+                                <button
+                                  type="button"
+                                  title="Move to Trash / Recycle Bin"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setTrashTarget(child);
+                                  }}
+                                  className="w-6 h-6 rounded inline-flex items-center justify-center text-[var(--text-muted)] hover:text-rose-500 hover:bg-rose-500/15 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                             </>
                           )}
                         </div>

@@ -40,12 +40,23 @@ const BINARY_EXTS = new Set([
 ]);
 const LOG_TEMP_EXTS = new Set(["tmp", "temp", "log", "bak", "dmp", "old", "cache"]);
 
-export function colorForDiskNode(node: DiskTreeNode): string {
+const FOLDER_SHADES = [
+  "#0284c7",
+  "#0f766e",
+  "#1d4ed8",
+  "#0e7490",
+  "#0369a1",
+  "#15803d",
+  "#334155",
+  "#047857",
+];
+
+export function colorForDiskNode(node: DiskTreeNode, folderIndex = 0): string {
   if (node.isAggregated) {
     return "#475569";
   }
   if (node.isDir) {
-    return "#0284c7";
+    return FOLDER_SHADES[folderIndex % FOLDER_SHADES.length];
   }
   const ext = node.extension?.toLowerCase() ?? "";
   if (LOG_TEMP_EXTS.has(ext)) return "#d97706";
@@ -58,6 +69,7 @@ export function colorForDiskNode(node: DiskTreeNode): string {
 interface WeightedNode {
   node: DiskTreeNode;
   area: number;
+  folderIndex: number;
 }
 
 /**
@@ -83,13 +95,18 @@ export function computeTreemapLayout(
   const denom = Math.max(1, totalParentBytes, sumBytes);
   const totalArea = width * height;
 
+  let nextFolderIdx = 0;
   const items: WeightedNode[] = positive
     .slice()
     .sort((a, b) => b.sizeBytes - a.sizeBytes)
-    .map((node) => ({
-      node,
-      area: (node.sizeBytes / sumBytes) * totalArea,
-    }));
+    .map((node) => {
+      const folderIndex = node.isDir && !node.isAggregated ? nextFolderIdx++ : 0;
+      return {
+        node,
+        area: (node.sizeBytes / sumBytes) * totalArea,
+        folderIndex,
+      };
+    });
 
   const rects: TreemapRect[] = [];
   squarify(items, [], { x: 0, y: 0, w: width, h: height }, denom, rects);
@@ -142,7 +159,7 @@ function layoutRow(
         width: stripW,
         height: h,
         percentOfParent: (item.node.sizeBytes / denomBytes) * 100,
-        color: colorForDiskNode(item.node),
+        color: colorForDiskNode(item.node, item.folderIndex),
       });
       cy += h;
     }
@@ -164,7 +181,7 @@ function layoutRow(
         width: w,
         height: stripH,
         percentOfParent: (item.node.sizeBytes / denomBytes) * 100,
-        color: colorForDiskNode(item.node),
+        color: colorForDiskNode(item.node, item.folderIndex),
       });
       cx += w;
     }
