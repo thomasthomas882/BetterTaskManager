@@ -2,8 +2,13 @@ use tauri::State;
 
 use crate::commands::system::AppState;
 use crate::error::AppError;
-use crate::models::{ProcessActionResult, ProcessDetails, ProcessPriority};
+use crate::models::{PortsSnapshot, ProcessActionResult, ProcessDetails, ProcessPriority};
 use crate::platform;
+
+#[tauri::command]
+pub async fn get_open_ports(state: State<'_, AppState>) -> Result<PortsSnapshot, AppError> {
+    state.monitor.list_ports().await
+}
 
 #[tauri::command]
 pub async fn get_process_details(

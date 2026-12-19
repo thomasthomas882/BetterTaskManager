@@ -15,6 +15,8 @@ import type {
   DiskTreeNode,
   HostInfo,
   PerformanceProfile,
+  PortEntry,
+  PortsSnapshot,
   ProcessActionResult,
   ProcessDetails,
   ProcessPriority,
@@ -1394,4 +1396,189 @@ export async function clearProfileEnforcementLog(): Promise<ProfileWatcherStatus
   }
   demoWatcherLogs = [];
   return getProfileWatcherStatus();
+}
+
+export async function getOpenPorts(): Promise<PortsSnapshot> {
+  if (isTauriRuntime()) {
+    return invoke<PortsSnapshot>("get_open_ports");
+  }
+
+  const byPid = new Map(demoProcesses.map((p) => [p.pid, p]));
+  const raw: Array<Omit<PortEntry, "processName" | "exePath">> = [
+    {
+      protocol: "tcp",
+      localAddress: "0.0.0.0",
+      localPort: 135,
+      remoteAddress: null,
+      remotePort: null,
+      state: "LISTEN",
+      pid: 684,
+      isListening: true,
+      isLoopback: false,
+      serviceHint: "RPC",
+    },
+    {
+      protocol: "tcp",
+      localAddress: "0.0.0.0",
+      localPort: 445,
+      remoteAddress: null,
+      remotePort: null,
+      state: "LISTEN",
+      pid: 4,
+      isListening: true,
+      isLoopback: false,
+      serviceHint: "SMB",
+    },
+    {
+      protocol: "tcp",
+      localAddress: "127.0.0.1",
+      localPort: 1420,
+      remoteAddress: null,
+      remotePort: null,
+      state: "LISTEN",
+      pid: 9016,
+      isListening: true,
+      isLoopback: true,
+      serviceHint: "Vite / Tauri",
+    },
+    {
+      protocol: "tcp",
+      localAddress: "0.0.0.0",
+      localPort: 3000,
+      remoteAddress: null,
+      remotePort: null,
+      state: "LISTEN",
+      pid: 9016,
+      isListening: true,
+      isLoopback: false,
+      serviceHint: "Dev Server",
+    },
+    {
+      protocol: "tcp6",
+      localAddress: "::1",
+      localPort: 5173,
+      remoteAddress: null,
+      remotePort: null,
+      state: "LISTEN",
+      pid: 8812,
+      isListening: true,
+      isLoopback: true,
+      serviceHint: "Vite",
+    },
+    {
+      protocol: "tcp",
+      localAddress: "127.0.0.1",
+      localPort: 9222,
+      remoteAddress: null,
+      remotePort: null,
+      state: "LISTEN",
+      pid: 10240,
+      isListening: true,
+      isLoopback: true,
+      serviceHint: "DevTools",
+    },
+    {
+      protocol: "tcp",
+      localAddress: "127.0.0.1",
+      localPort: 27036,
+      remoteAddress: null,
+      remotePort: null,
+      state: "LISTEN",
+      pid: 12450,
+      isListening: true,
+      isLoopback: true,
+      serviceHint: null,
+    },
+    {
+      protocol: "udp",
+      localAddress: "0.0.0.0",
+      localPort: 5353,
+      remoteAddress: null,
+      remotePort: null,
+      state: "BOUND",
+      pid: 10240,
+      isListening: true,
+      isLoopback: false,
+      serviceHint: "mDNS",
+    },
+    {
+      protocol: "udp6",
+      localAddress: "::",
+      localPort: 41641,
+      remoteAddress: null,
+      remotePort: null,
+      state: "BOUND",
+      pid: 4,
+      isListening: true,
+      isLoopback: false,
+      serviceHint: "Tailscale",
+    },
+    {
+      protocol: "tcp",
+      localAddress: "192.168.1.42",
+      localPort: 54122,
+      remoteAddress: "142.250.190.46",
+      remotePort: 443,
+      state: "ESTABLISHED",
+      pid: 10240,
+      isListening: false,
+      isLoopback: false,
+      serviceHint: null,
+    },
+    {
+      protocol: "tcp",
+      localAddress: "192.168.1.42",
+      localPort: 54810,
+      remoteAddress: "140.82.114.25",
+      remotePort: 443,
+      state: "ESTABLISHED",
+      pid: 8812,
+      isListening: false,
+      isLoopback: false,
+      serviceHint: null,
+    },
+    {
+      protocol: "tcp",
+      localAddress: "127.0.0.1",
+      localPort: 55002,
+      remoteAddress: "127.0.0.1",
+      remotePort: 1420,
+      state: "ESTABLISHED",
+      pid: 11880,
+      isListening: false,
+      isLoopback: true,
+      serviceHint: null,
+    },
+    {
+      protocol: "tcp",
+      localAddress: "192.168.1.42",
+      localPort: 55104,
+      remoteAddress: "23.45.67.89",
+      remotePort: 443,
+      state: "TIME_WAIT",
+      pid: 12450,
+      isListening: false,
+      isLoopback: false,
+      serviceHint: null,
+    },
+  ];
+
+  const entries: PortEntry[] = raw
+    .filter((entry) => entry.pid === null || byPid.has(entry.pid))
+    .map((entry) => {
+      const proc = entry.pid !== null ? byPid.get(entry.pid) : undefined;
+      return {
+        ...entry,
+        processName: proc?.name ?? null,
+        exePath: proc?.exePath ?? null,
+      };
+    });
+
+  return {
+    timestampMs: Date.now(),
+    totalCount: entries.length,
+    listeningCount: entries.filter((e) => e.isListening).length,
+    establishedCount: entries.filter((e) => e.state === "ESTABLISHED").length,
+    entries,
+  };
 }

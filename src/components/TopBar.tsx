@@ -27,6 +27,7 @@ interface TopBarProps {
 const TAB_TITLES: Record<ActiveTab, string> = {
   overview: "System Overview",
   processes: "Live Processes",
+  ports: "Ports Explorer",
   disk: "Disk Analyzer",
   profiles: "Performance Profiles",
   settings: "Settings & Diagnostics",

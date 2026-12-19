@@ -13,8 +13,8 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::error::AppError;
 use crate::models::{
-    CoreUsage, CpuOverview, DiskIoOverview, GpuInfo, HostInfo, MemoryOverview, ProcessDetails,
-    ProcessSummary, SystemOverview, TelemetrySnapshot, VolumeInfo,
+    CoreUsage, CpuOverview, DiskIoOverview, GpuInfo, HostInfo, MemoryOverview, PortsSnapshot,
+    ProcessDetails, ProcessSummary, SystemOverview, TelemetrySnapshot, VolumeInfo,
 };
 #[cfg(not(target_os = "windows"))]
 use crate::models::{NetworkInterfaceStats, NetworkOverview};
@@ -31,6 +31,9 @@ enum MonitorRequest {
     ProcessDetails {
         pid: u32,
         reply: oneshot::Sender<Result<ProcessDetails, AppError>>,
+    },
+    Ports {
+        reply: oneshot::Sender<Result<PortsSnapshot, AppError>>,
     },
 }
 
@@ -72,6 +75,9 @@ impl MonitorHandle {
                         }
                         MonitorRequest::ProcessDetails { pid, reply } => {
                             let _ = reply.send(monitor.process_details(pid));
+                        }
+                        MonitorRequest::Ports { reply } => {
+                            let _ = reply.send(monitor.list_ports());
                         }
                     }
                 }
@@ -127,6 +133,20 @@ impl MonitorHandle {
             })?;
         rx.await.map_err(|_| AppError::OsError {
             message: "Telemetry worker dropped process details reply.".to_string(),
+            code: None,
+        })?
+    }
+
+    pub async fn list_ports(&self) -> Result<PortsSnapshot, AppError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(MonitorRequest::Ports { reply })
+            .map_err(|_| AppError::OsError {
+                message: "Telemetry worker channel closed.".to_string(),
+                code: None,
+            })?;
+        rx.await.map_err(|_| AppError::OsError {
+            message: "Telemetry worker dropped open ports reply.".to_string(),
             code: None,
         })?
     }
@@ -689,6 +709,62 @@ impl SystemMonitor {
             child_pids,
         })
     }
+
+    pub fn list_ports(&mut self) -> Result<PortsSnapshot, AppError> {
+        let mut entries = platform::list_open_ports();
+
+        let mut missing_pids: Vec<Pid> = entries
+            .iter()
+            .filter_map(|e| e.pid)
+            .filter(|&pid| self.system.process(Pid::from_u32(pid)).is_none())
+            .map(Pid::from_u32)
+            .collect();
+        missing_pids.sort_unstable();
+        missing_pids.dedup();
+
+        if !missing_pids.is_empty() {
+            self.system.refresh_processes_specifics(
+                ProcessesToUpdate::Some(&missing_pids),
+                false,
+                ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
+            );
+        }
+
+        for entry in &mut entries {
+            if let Some(pid) = entry.pid {
+                if let Some(proc_) = self.system.process(Pid::from_u32(pid)) {
+                    if entry.process_name.is_none() {
+                        entry.process_name = Some(proc_.name().to_string_lossy().into_owned());
+                    }
+                    if entry.exe_path.is_none() {
+                        entry.exe_path = proc_.exe().map(|p| p.to_string_lossy().into_owned());
+                    }
+                } else if pid == 4 && cfg!(target_os = "windows") && entry.process_name.is_none() {
+                    entry.process_name = Some("System".to_string());
+                }
+            }
+        }
+
+        entries.sort_by(|a, b| {
+            b.is_listening
+                .cmp(&a.is_listening)
+                .then_with(|| a.local_port.cmp(&b.local_port))
+                .then_with(|| a.protocol.cmp(&b.protocol))
+                .then_with(|| a.pid.cmp(&b.pid))
+        });
+
+        let total_count = entries.len();
+        let listening_count = entries.iter().filter(|e| e.is_listening).count();
+        let established_count = entries.iter().filter(|e| e.state == "ESTABLISHED").count();
+
+        Ok(PortsSnapshot {
+            timestamp_ms: Utc::now().timestamp_millis(),
+            total_count,
+            listening_count,
+            established_count,
+            entries,
+        })
+    }
 }
 
 fn base_process_refresh_kind() -> ProcessRefreshKind {
@@ -748,5 +824,26 @@ mod tests {
             .process_details(std::process::id())
             .expect("inspect current process");
         assert_eq!(details.summary.pid, std::process::id());
+    }
+
+    #[test]
+    fn list_ports_enriches_active_tcp_listener_with_process_name() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind listener");
+        let port = listener.local_addr().expect("local addr").port();
+
+        let mut monitor = SystemMonitor::new().expect("create SystemMonitor");
+        let snapshot = monitor.list_ports().expect("list ports");
+        assert_eq!(snapshot.total_count, snapshot.entries.len());
+
+        let found = snapshot
+            .entries
+            .iter()
+            .find(|e| e.local_port == port && e.state == "LISTEN")
+            .expect("listener present in snapshot");
+        assert_eq!(found.pid, Some(std::process::id()));
+        assert!(found.process_name.is_some());
+        assert!(found.is_listening);
+        assert!(found.is_loopback);
+        drop(listener);
     }
 }

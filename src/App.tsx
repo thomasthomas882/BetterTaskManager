@@ -7,6 +7,7 @@ import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
 import { OverviewPage } from "./components/OverviewPage";
 import { ProcessTablePage } from "./components/ProcessTablePage";
+import { PortsPage } from "./components/PortsPage";
 import { DiskAnalyzerPage } from "./components/DiskAnalyzerPage";
 import { ProfilesPage } from "./components/ProfilesPage";
 import { SettingsPage } from "./components/SettingsPage";
@@ -134,6 +135,18 @@ export function App() {
               onSelectPid={setSelectedPid}
               onNotify={notify}
               onRefreshNow={() => void refreshNow()}
+            />
+          )}
+
+          {activeTab === "ports" && (
+            <PortsPage
+              processes={snapshot?.processes ?? []}
+              hostInfo={hostInfo}
+              paused={paused}
+              confirmBeforeKill={settings.confirmBeforeKill}
+              onInspectProcess={handleInspectFromOverview}
+              onNotify={notify}
+              onRefreshTelemetry={() => void refreshNow()}
             />
           )}
 

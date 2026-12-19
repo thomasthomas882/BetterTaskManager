@@ -266,3 +266,310 @@ fn map_unix_error(pid: u32, verb: &str, err: std::io::Error) -> AppError {
         },
     }
 }
+
+pub fn list_open_ports() -> Vec<crate::models::PortEntry> {
+    #[cfg(target_os = "linux")]
+    {
+        linux_ports::list_open_ports()
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        macos_ports::list_open_ports()
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux_ports {
+    use std::collections::HashMap;
+    use std::fs;
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    use crate::models::{PortEntry, PortProtocol};
+    use crate::platform::{is_loopback_address, service_hint_for_port};
+
+    pub fn list_open_ports() -> Vec<PortEntry> {
+        let inode_to_pid = build_socket_inode_map();
+        let mut entries = Vec::new();
+        entries.extend(parse_proc_net(
+            "/proc/net/tcp",
+            PortProtocol::Tcp,
+            false,
+            &inode_to_pid,
+        ));
+        entries.extend(parse_proc_net(
+            "/proc/net/tcp6",
+            PortProtocol::Tcp6,
+            false,
+            &inode_to_pid,
+        ));
+        entries.extend(parse_proc_net(
+            "/proc/net/udp",
+            PortProtocol::Udp,
+            true,
+            &inode_to_pid,
+        ));
+        entries.extend(parse_proc_net(
+            "/proc/net/udp6",
+            PortProtocol::Udp6,
+            true,
+            &inode_to_pid,
+        ));
+        entries
+    }
+
+    fn build_socket_inode_map() -> HashMap<u64, u32> {
+        let mut map = HashMap::new();
+        let Ok(proc_dir) = fs::read_dir("/proc") else {
+            return map;
+        };
+        for proc_entry in proc_dir.flatten() {
+            let file_name = proc_entry.file_name();
+            let Some(pid_str) = file_name.to_str() else {
+                continue;
+            };
+            let Ok(pid) = pid_str.parse::<u32>() else {
+                continue;
+            };
+            let fd_path = proc_entry.path().join("fd");
+            let Ok(fds) = fs::read_dir(fd_path) else {
+                continue;
+            };
+            for fd_entry in fds.flatten() {
+                let Ok(link) = fs::read_link(fd_entry.path()) else {
+                    continue;
+                };
+                if let Some(s) = link.to_str() {
+                    if let Some(rest) = s.strip_prefix("socket:[") {
+                        if let Some(inode_str) = rest.strip_suffix(']') {
+                            if let Ok(inode) = inode_str.parse::<u64>() {
+                                map.entry(inode).or_insert(pid);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        map
+    }
+
+    fn parse_proc_net(
+        path: &str,
+        protocol: PortProtocol,
+        is_udp: bool,
+        inode_to_pid: &HashMap<u64, u32>,
+    ) -> Vec<PortEntry> {
+        let Ok(content) = fs::read_to_string(path) else {
+            return Vec::new();
+        };
+        let is_v6 = matches!(protocol, PortProtocol::Tcp6 | PortProtocol::Udp6);
+        let mut out = Vec::new();
+
+        for line in content.lines().skip(1) {
+            let cols: Vec<&str> = line.split_ascii_whitespace().collect();
+            if cols.len() < 10 {
+                continue;
+            }
+            let Some((local_addr, local_port)) = parse_endpoint(cols[1], is_v6) else {
+                continue;
+            };
+            let remote_parsed = parse_endpoint(cols[2], is_v6);
+            let state = if is_udp {
+                "BOUND".to_string()
+            } else {
+                map_linux_tcp_state(cols[3]).to_string()
+            };
+            let is_listening = is_udp || state == "LISTEN";
+
+            let (remote_address, remote_port) = if is_udp {
+                (None, None)
+            } else if let Some((rem_addr, rem_port)) = remote_parsed {
+                let unspec = rem_port == 0 && (rem_addr == "0.0.0.0" || rem_addr == "::");
+                if state == "LISTEN" || unspec {
+                    (None, None)
+                } else {
+                    (Some(rem_addr), Some(rem_port))
+                }
+            } else {
+                (None, None)
+            };
+
+            let inode = cols[9].parse::<u64>().ok();
+            let pid = inode.and_then(|ino| inode_to_pid.get(&ino).copied());
+            let is_loopback = is_loopback_address(&local_addr);
+            let service_hint = service_hint_for_port(local_port).map(|s| s.to_string());
+
+            out.push(PortEntry {
+                protocol,
+                local_address: local_addr,
+                local_port,
+                remote_address,
+                remote_port,
+                state,
+                pid,
+                process_name: None,
+                exe_path: None,
+                is_listening,
+                is_loopback,
+                service_hint,
+            });
+        }
+
+        out
+    }
+
+    fn parse_endpoint(raw: &str, is_v6: bool) -> Option<(String, u16)> {
+        let (addr_hex, port_hex) = raw.split_once(':')?;
+        let port = u16::from_str_radix(port_hex, 16).ok()?;
+        let addr = if is_v6 {
+            if addr_hex.len() != 32 {
+                return None;
+            }
+            let mut bytes = [0u8; 16];
+            for i in 0..4 {
+                let word = u32::from_str_radix(&addr_hex[i * 8..(i + 1) * 8], 16).ok()?;
+                bytes[i * 4..(i + 1) * 4].copy_from_slice(&word.to_ne_bytes());
+            }
+            Ipv6Addr::from(bytes).to_string()
+        } else {
+            let raw_u32 = u32::from_str_radix(addr_hex, 16).ok()?;
+            Ipv4Addr::from(raw_u32.to_ne_bytes()).to_string()
+        };
+        Some((addr, port))
+    }
+
+    fn map_linux_tcp_state(code: &str) -> &'static str {
+        match code {
+            "01" => "ESTABLISHED",
+            "02" => "SYN_SENT",
+            "03" => "SYN_RCVD",
+            "04" => "FIN_WAIT1",
+            "05" => "FIN_WAIT2",
+            "06" => "TIME_WAIT",
+            "07" => "CLOSED",
+            "08" => "CLOSE_WAIT",
+            "09" => "LAST_ACK",
+            "0A" => "LISTEN",
+            "0B" => "CLOSING",
+            _ => "UNKNOWN",
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+mod macos_ports {
+    use std::process::Command;
+
+    use crate::models::{PortEntry, PortProtocol};
+    use crate::platform::{is_loopback_address, service_hint_for_port};
+
+    pub fn list_open_ports() -> Vec<PortEntry> {
+        let Ok(output) = Command::new("lsof")
+            .args(["-nP", "-iTCP", "-iUDP"])
+            .output()
+        else {
+            return Vec::new();
+        };
+        if !output.status.success() {
+            return Vec::new();
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let mut entries = Vec::new();
+
+        for line in stdout.lines().skip(1) {
+            let cols: Vec<&str> = line.split_ascii_whitespace().collect();
+            if cols.len() < 9 {
+                continue;
+            }
+            let pid = cols[1].parse::<u32>().ok();
+            let proc_name = Some(cols[0].to_string());
+            let ip_ver = cols[4];
+            let proto_raw = cols[7];
+            let is_v6 = ip_ver.contains('6');
+            let is_udp = proto_raw.eq_ignore_ascii_case("UDP");
+            let protocol = match (is_udp, is_v6) {
+                (false, false) => PortProtocol::Tcp,
+                (false, true) => PortProtocol::Tcp6,
+                (true, false) => PortProtocol::Udp,
+                (true, true) => PortProtocol::Udp6,
+            };
+
+            let name_field = cols[8];
+            let (local_part, remote_part) = name_field
+                .split_once("->")
+                .map(|(l, r)| (l, Some(r)))
+                .unwrap_or((name_field, None));
+            let Some((local_addr, local_port)) = split_host_port(local_part) else {
+                continue;
+            };
+            let remote_parsed = remote_part.and_then(split_host_port);
+
+            let state = if is_udp {
+                "BOUND".to_string()
+            } else {
+                cols.get(9)
+                    .map(|s| s.trim_matches(|c| c == '(' || c == ')').to_ascii_uppercase())
+                    .unwrap_or_else(|| "UNKNOWN".to_string())
+            };
+            let is_listening = is_udp || state == "LISTEN";
+            let (remote_address, remote_port) = if is_listening {
+                (None, None)
+            } else if let Some((ra, rp)) = remote_parsed {
+                (Some(ra), Some(rp))
+            } else {
+                (None, None)
+            };
+
+            let is_loopback = is_loopback_address(&local_addr);
+            entries.push(PortEntry {
+                protocol,
+                local_address: local_addr,
+                local_port,
+                remote_address,
+                remote_port,
+                state,
+                pid,
+                process_name: proc_name,
+                exe_path: None,
+                is_listening,
+                is_loopback,
+                service_hint: service_hint_for_port(local_port).map(|s| s.to_string()),
+            });
+        }
+
+        entries
+    }
+
+    fn split_host_port(raw: &str) -> Option<(String, u16)> {
+        let (host, port_str) = raw.rsplit_once(':')?;
+        let port = port_str.parse::<u16>().ok()?;
+        let cleaned = host.trim_matches(|c| c == '[' || c == ']');
+        let addr = if cleaned == "*" {
+            "0.0.0.0".to_string()
+        } else {
+            cleaned.to_string()
+        };
+        Some((addr, port))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn lists_bound_tcp_listener_with_current_pid() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let port = listener.local_addr().expect("local addr").port();
+
+        let ports = list_open_ports();
+        let found = ports.iter().find(|p| p.local_port == port && p.state == "LISTEN");
+        assert!(found.is_some(), "expected to find listening port {port}");
+        let entry = found.unwrap();
+        assert!(entry.is_listening);
+        assert!(entry.is_loopback);
+        assert_eq!(entry.pid, Some(std::process::id()));
+        drop(listener);
+    }
+}

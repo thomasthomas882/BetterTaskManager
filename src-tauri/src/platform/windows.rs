@@ -7,11 +7,18 @@ use windows_sys::Wdk::Graphics::Direct3D::{
     KMTQAITYPE_ADAPTERADDRESS,
 };
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_SUCCESS,
-    HANDLE, HWND, LPARAM, LUID,
+    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER,
+    ERROR_INVALID_PARAMETER, ERROR_SUCCESS, HANDLE, HWND, LPARAM, LUID,
 };
 use windows_sys::Win32::NetworkManagement::IpHelper::{
-    FreeMibTable, GetIfTable2, MIB_IF_TABLE2, MIB_IF_TYPE_LOOPBACK,
+    FreeMibTable, GetExtendedTcpTable, GetExtendedUdpTable, GetIfTable2, MIB_IF_TABLE2,
+    MIB_IF_TYPE_LOOPBACK, MIB_TCP6ROW_OWNER_PID, MIB_TCP6TABLE_OWNER_PID, MIB_TCPROW_OWNER_PID,
+    MIB_TCPTABLE_OWNER_PID, MIB_TCP_STATE_CLOSED, MIB_TCP_STATE_CLOSE_WAIT,
+    MIB_TCP_STATE_CLOSING, MIB_TCP_STATE_DELETE_TCB, MIB_TCP_STATE_ESTAB,
+    MIB_TCP_STATE_FIN_WAIT1, MIB_TCP_STATE_FIN_WAIT2, MIB_TCP_STATE_LAST_ACK,
+    MIB_TCP_STATE_LISTEN, MIB_TCP_STATE_SYN_RCVD, MIB_TCP_STATE_SYN_SENT,
+    MIB_TCP_STATE_TIME_WAIT, MIB_UDP6ROW_OWNER_PID, MIB_UDP6TABLE_OWNER_PID,
+    MIB_UDPROW_OWNER_PID, MIB_UDPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
 };
 use windows_sys::Win32::NetworkManagement::Ndis::{
     IfOperStatusUp, MediaConnectStateDisconnected,
@@ -37,8 +44,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::error::AppError;
 use crate::models::{
-    NetworkInterfaceStats, NetworkOverview, PlatformCapabilities, ProcessActionResult,
-    ProcessPriority,
+    NetworkInterfaceStats, NetworkOverview, PlatformCapabilities, PortEntry, PortProtocol,
+    ProcessActionResult, ProcessPriority,
 };
 
 struct OwnedHandle(HANDLE);
@@ -714,4 +721,299 @@ impl WinNetworkMonitor {
             interfaces,
         }
     }
+}
+
+const AF_INET: u32 = 2;
+const AF_INET6: u32 = 23;
+
+/// Enumerates all IPv4/IPv6 TCP and UDP endpoints with owning PIDs via IP Helper APIs.
+pub fn list_open_ports() -> Vec<PortEntry> {
+    let mut entries = Vec::new();
+    entries.extend(query_tcp_v4());
+    entries.extend(query_tcp_v6());
+    entries.extend(query_udp_v4());
+    entries.extend(query_udp_v6());
+    entries
+}
+
+fn fetch_extended_tcp_table(af: u32) -> Option<(Vec<u64>, usize)> {
+    let mut buf_size: u32 = 0;
+    unsafe {
+        let _ = GetExtendedTcpTable(
+            null_mut(),
+            &mut buf_size,
+            0,
+            af,
+            TCP_TABLE_OWNER_PID_ALL,
+            0,
+        );
+    }
+    if buf_size == 0 {
+        return None;
+    }
+
+    for _ in 0..3 {
+        let words = (buf_size as usize)
+            .div_ceil(std::mem::size_of::<u64>())
+            .max(1);
+        let mut buf = vec![0u64; words];
+        let mut actual_size = (words * std::mem::size_of::<u64>()) as u32;
+        let status = unsafe {
+            GetExtendedTcpTable(
+                buf.as_mut_ptr().cast(),
+                &mut actual_size,
+                0,
+                af,
+                TCP_TABLE_OWNER_PID_ALL,
+                0,
+            )
+        };
+        if status == ERROR_SUCCESS {
+            return Some((buf, actual_size as usize));
+        }
+        if status == ERROR_INSUFFICIENT_BUFFER && actual_size > 0 {
+            buf_size = actual_size.saturating_add(1024);
+            continue;
+        }
+        return None;
+    }
+    None
+}
+
+fn fetch_extended_udp_table(af: u32) -> Option<(Vec<u64>, usize)> {
+    let mut buf_size: u32 = 0;
+    unsafe {
+        let _ = GetExtendedUdpTable(
+            null_mut(),
+            &mut buf_size,
+            0,
+            af,
+            UDP_TABLE_OWNER_PID,
+            0,
+        );
+    }
+    if buf_size == 0 {
+        return None;
+    }
+
+    for _ in 0..3 {
+        let words = (buf_size as usize)
+            .div_ceil(std::mem::size_of::<u64>())
+            .max(1);
+        let mut buf = vec![0u64; words];
+        let mut actual_size = (words * std::mem::size_of::<u64>()) as u32;
+        let status = unsafe {
+            GetExtendedUdpTable(
+                buf.as_mut_ptr().cast(),
+                &mut actual_size,
+                0,
+                af,
+                UDP_TABLE_OWNER_PID,
+                0,
+            )
+        };
+        if status == ERROR_SUCCESS {
+            return Some((buf, actual_size as usize));
+        }
+        if status == ERROR_INSUFFICIENT_BUFFER && actual_size > 0 {
+            buf_size = actual_size.saturating_add(1024);
+            continue;
+        }
+        return None;
+    }
+    None
+}
+
+fn map_win_tcp_state(state: u32) -> &'static str {
+    match state {
+        x if x == MIB_TCP_STATE_CLOSED as u32 => "CLOSED",
+        x if x == MIB_TCP_STATE_LISTEN as u32 => "LISTEN",
+        x if x == MIB_TCP_STATE_SYN_SENT as u32 => "SYN_SENT",
+        x if x == MIB_TCP_STATE_SYN_RCVD as u32 => "SYN_RCVD",
+        x if x == MIB_TCP_STATE_ESTAB as u32 => "ESTABLISHED",
+        x if x == MIB_TCP_STATE_FIN_WAIT1 as u32 => "FIN_WAIT1",
+        x if x == MIB_TCP_STATE_FIN_WAIT2 as u32 => "FIN_WAIT2",
+        x if x == MIB_TCP_STATE_CLOSE_WAIT as u32 => "CLOSE_WAIT",
+        x if x == MIB_TCP_STATE_CLOSING as u32 => "CLOSING",
+        x if x == MIB_TCP_STATE_LAST_ACK as u32 => "LAST_ACK",
+        x if x == MIB_TCP_STATE_TIME_WAIT as u32 => "TIME_WAIT",
+        x if x == MIB_TCP_STATE_DELETE_TCB as u32 => "DELETE_TCB",
+        _ => "UNKNOWN",
+    }
+}
+
+fn query_tcp_v4() -> Vec<PortEntry> {
+    let Some((buf, buf_bytes)) = fetch_extended_tcp_table(AF_INET) else {
+        return Vec::new();
+    };
+    let header_offset = std::mem::offset_of!(MIB_TCPTABLE_OWNER_PID, table);
+    if buf_bytes < header_offset {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    unsafe {
+        let table = &*buf.as_ptr().cast::<MIB_TCPTABLE_OWNER_PID>();
+        let max_fit = (buf_bytes - header_offset) / std::mem::size_of::<MIB_TCPROW_OWNER_PID>();
+        let count = (table.dwNumEntries as usize).min(max_fit);
+        let rows = std::slice::from_raw_parts(table.table.as_ptr(), count);
+        for row in rows {
+            let local_address = crate::platform::decode_win_ipv4(row.dwLocalAddr).to_string();
+            let local_port = crate::platform::decode_win_port(row.dwLocalPort);
+            let state = map_win_tcp_state(row.dwState).to_string();
+            let is_listening = state == "LISTEN";
+            let rem_ip = crate::platform::decode_win_ipv4(row.dwRemoteAddr).to_string();
+            let rem_port = crate::platform::decode_win_port(row.dwRemotePort);
+            let (remote_address, remote_port) =
+                if is_listening || (rem_port == 0 && rem_ip == "0.0.0.0") {
+                    (None, None)
+                } else {
+                    (Some(rem_ip), Some(rem_port))
+                };
+            let is_loopback = crate::platform::is_loopback_address(&local_address);
+            let service_hint =
+                crate::platform::service_hint_for_port(local_port).map(|s| s.to_string());
+            out.push(PortEntry {
+                protocol: PortProtocol::Tcp,
+                local_address,
+                local_port,
+                remote_address,
+                remote_port,
+                state,
+                pid: (row.dwOwningPid != 0).then_some(row.dwOwningPid),
+                process_name: None,
+                exe_path: None,
+                is_listening,
+                is_loopback,
+                service_hint,
+            });
+        }
+    }
+    out
+}
+
+fn query_tcp_v6() -> Vec<PortEntry> {
+    let Some((buf, buf_bytes)) = fetch_extended_tcp_table(AF_INET6) else {
+        return Vec::new();
+    };
+    let header_offset = std::mem::offset_of!(MIB_TCP6TABLE_OWNER_PID, table);
+    if buf_bytes < header_offset {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    unsafe {
+        let table = &*buf.as_ptr().cast::<MIB_TCP6TABLE_OWNER_PID>();
+        let max_fit = (buf_bytes - header_offset) / std::mem::size_of::<MIB_TCP6ROW_OWNER_PID>();
+        let count = (table.dwNumEntries as usize).min(max_fit);
+        let rows = std::slice::from_raw_parts(table.table.as_ptr(), count);
+        for row in rows {
+            let local_address = std::net::Ipv6Addr::from(row.ucLocalAddr).to_string();
+            let local_port = crate::platform::decode_win_port(row.dwLocalPort);
+            let state = map_win_tcp_state(row.dwState).to_string();
+            let is_listening = state == "LISTEN";
+            let rem_ip = std::net::Ipv6Addr::from(row.ucRemoteAddr).to_string();
+            let rem_port = crate::platform::decode_win_port(row.dwRemotePort);
+            let (remote_address, remote_port) = if is_listening || (rem_port == 0 && rem_ip == "::")
+            {
+                (None, None)
+            } else {
+                (Some(rem_ip), Some(rem_port))
+            };
+            let is_loopback = crate::platform::is_loopback_address(&local_address);
+            let service_hint =
+                crate::platform::service_hint_for_port(local_port).map(|s| s.to_string());
+            out.push(PortEntry {
+                protocol: PortProtocol::Tcp6,
+                local_address,
+                local_port,
+                remote_address,
+                remote_port,
+                state,
+                pid: (row.dwOwningPid != 0).then_some(row.dwOwningPid),
+                process_name: None,
+                exe_path: None,
+                is_listening,
+                is_loopback,
+                service_hint,
+            });
+        }
+    }
+    out
+}
+
+fn query_udp_v4() -> Vec<PortEntry> {
+    let Some((buf, buf_bytes)) = fetch_extended_udp_table(AF_INET) else {
+        return Vec::new();
+    };
+    let header_offset = std::mem::offset_of!(MIB_UDPTABLE_OWNER_PID, table);
+    if buf_bytes < header_offset {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    unsafe {
+        let table = &*buf.as_ptr().cast::<MIB_UDPTABLE_OWNER_PID>();
+        let max_fit = (buf_bytes - header_offset) / std::mem::size_of::<MIB_UDPROW_OWNER_PID>();
+        let count = (table.dwNumEntries as usize).min(max_fit);
+        let rows = std::slice::from_raw_parts(table.table.as_ptr(), count);
+        for row in rows {
+            let local_address = crate::platform::decode_win_ipv4(row.dwLocalAddr).to_string();
+            let local_port = crate::platform::decode_win_port(row.dwLocalPort);
+            let is_loopback = crate::platform::is_loopback_address(&local_address);
+            let service_hint =
+                crate::platform::service_hint_for_port(local_port).map(|s| s.to_string());
+            out.push(PortEntry {
+                protocol: PortProtocol::Udp,
+                local_address,
+                local_port,
+                remote_address: None,
+                remote_port: None,
+                state: "BOUND".to_string(),
+                pid: (row.dwOwningPid != 0).then_some(row.dwOwningPid),
+                process_name: None,
+                exe_path: None,
+                is_listening: true,
+                is_loopback,
+                service_hint,
+            });
+        }
+    }
+    out
+}
+
+fn query_udp_v6() -> Vec<PortEntry> {
+    let Some((buf, buf_bytes)) = fetch_extended_udp_table(AF_INET6) else {
+        return Vec::new();
+    };
+    let header_offset = std::mem::offset_of!(MIB_UDP6TABLE_OWNER_PID, table);
+    if buf_bytes < header_offset {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    unsafe {
+        let table = &*buf.as_ptr().cast::<MIB_UDP6TABLE_OWNER_PID>();
+        let max_fit = (buf_bytes - header_offset) / std::mem::size_of::<MIB_UDP6ROW_OWNER_PID>();
+        let count = (table.dwNumEntries as usize).min(max_fit);
+        let rows = std::slice::from_raw_parts(table.table.as_ptr(), count);
+        for row in rows {
+            let local_address = std::net::Ipv6Addr::from(row.ucLocalAddr).to_string();
+            let local_port = crate::platform::decode_win_port(row.dwLocalPort);
+            let is_loopback = crate::platform::is_loopback_address(&local_address);
+            let service_hint =
+                crate::platform::service_hint_for_port(local_port).map(|s| s.to_string());
+            out.push(PortEntry {
+                protocol: PortProtocol::Udp6,
+                local_address,
+                local_port,
+                remote_address: None,
+                remote_port: None,
+                state: "BOUND".to_string(),
+                pid: (row.dwOwningPid != 0).then_some(row.dwOwningPid),
+                process_name: None,
+                exe_path: None,
+                is_listening: true,
+                is_loopback,
+                service_hint,
+            });
+        }
+    }
+    out
 }

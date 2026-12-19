@@ -1,6 +1,7 @@
 export type ActiveTab =
   | "overview"
   | "processes"
+  | "ports"
   | "disk"
   | "profiles"
   | "settings";
@@ -331,4 +332,29 @@ export interface HistoryPoint {
   netRxBps: number;
   netTxBps: number;
   gpuPercent: number | null;
+}
+
+export type PortProtocol = "tcp" | "tcp6" | "udp" | "udp6";
+
+export interface PortEntry {
+  protocol: PortProtocol;
+  localAddress: string;
+  localPort: number;
+  remoteAddress: string | null;
+  remotePort: number | null;
+  state: string;
+  pid: number | null;
+  processName: string | null;
+  exePath: string | null;
+  isListening: boolean;
+  isLoopback: boolean;
+  serviceHint: string | null;
+}
+
+export interface PortsSnapshot {
+  timestampMs: number;
+  totalCount: number;
+  listeningCount: number;
+  establishedCount: number;
+  entries: PortEntry[];
 }

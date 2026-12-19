@@ -3,6 +3,7 @@ import {
   Cpu,
   HardDrive,
   ListTree,
+  Plug,
   Settings,
   Sliders,
 } from "lucide-react";
@@ -25,6 +26,7 @@ interface NavItem {
 const PRIMARY_ITEMS: NavItem[] = [
   { id: "overview", label: "System Overview", icon: Activity },
   { id: "processes", label: "Processes", icon: ListTree },
+  { id: "ports", label: "Ports", icon: Plug },
   { id: "disk", label: "Disk Analyzer", icon: HardDrive },
   { id: "profiles", label: "Performance Profiles", icon: Sliders },
 ];
