@@ -22,8 +22,11 @@ import type {
   StructuredAppError,
 } from "../types/models";
 import { formatTimeShort, parseAppError } from "../lib/format";
-import { getOpenPorts, terminateProcess } from "../lib/tauri";
+import { copyTextToClipboard, getOpenPorts, terminateProcess } from "../lib/tauri";
 import { ProcessActionModal } from "./ProcessActionModal";
+
+const PORTS_GRID_TEMPLATE =
+  "118px 58px minmax(115px, 1.15fr) 64px minmax(165px, 1.45fr) minmax(105px, 1fr) 96px 116px";
 
 type StateFilter = "listening" | "established" | "all";
 type ProtoFilter = "all" | "tcp" | "udp";
@@ -239,13 +242,17 @@ export function PortsPage({
     );
   };
 
-  const handleCopyEndpoint = (entry: PortEntry, rowKey: string) => {
+  const handleCopyEndpoint = async (entry: PortEntry, rowKey: string) => {
     const text = formatEndpoint(entry.localAddress, entry.localPort);
-    void navigator.clipboard?.writeText(text);
-    setCopiedKey(rowKey);
-    window.setTimeout(() => {
-      setCopiedKey((prev) => (prev === rowKey ? null : prev));
-    }, 1500);
+    try {
+      await copyTextToClipboard(text);
+      setCopiedKey(rowKey);
+      window.setTimeout(() => {
+        setCopiedKey((prev) => (prev === rowKey ? null : prev));
+      }, 1500);
+    } catch (err) {
+      onNotify("error", "Copy failed", parseAppError(err).message);
+    }
   };
 
   const buildSummaryForPort = (entry: PortEntry): ProcessSummary | null => {
@@ -484,113 +491,118 @@ export function PortsPage({
 
       {/* Ports Table */}
       <div className="flex-1 min-h-0 surface-card rounded-lg flex flex-col overflow-hidden">
-        <div className="flex-1 min-h-0 overflow-auto">
-          <table className="w-full text-left border-collapse min-w-[820px]">
-            <thead className="sticky top-0 z-10 bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)] select-none">
-              <tr className="h-9">
-                <th className="px-3 font-medium">
-                  <button
-                    type="button"
-                    onClick={() => handleSort("port")}
-                    className="hover:text-[var(--text-primary)] cursor-pointer"
-                  >
-                    Port{renderSortIcon("port")}
-                  </button>
-                </th>
-                <th className="px-3 font-medium">
-                  <button
-                    type="button"
-                    onClick={() => handleSort("protocol")}
-                    className="hover:text-[var(--text-primary)] cursor-pointer"
-                  >
-                    Proto{renderSortIcon("protocol")}
-                  </button>
-                </th>
-                <th className="px-3 font-medium">
-                  <button
-                    type="button"
-                    onClick={() => handleSort("process")}
-                    className="hover:text-[var(--text-primary)] cursor-pointer"
-                  >
-                    Process{renderSortIcon("process")}
-                  </button>
-                </th>
-                <th className="px-3 font-medium text-right">
-                  <button
-                    type="button"
-                    onClick={() => handleSort("pid")}
-                    className="hover:text-[var(--text-primary)] cursor-pointer"
-                  >
-                    PID{renderSortIcon("pid")}
-                  </button>
-                </th>
-                <th className="px-3 font-medium">
-                  <button
-                    type="button"
-                    onClick={() => handleSort("local")}
-                    className="hover:text-[var(--text-primary)] cursor-pointer"
-                  >
-                    Local Address{renderSortIcon("local")}
-                  </button>
-                </th>
-                <th className="px-3 font-medium">
-                  <button
-                    type="button"
-                    onClick={() => handleSort("remote")}
-                    className="hover:text-[var(--text-primary)] cursor-pointer"
-                  >
-                    Remote Address{renderSortIcon("remote")}
-                  </button>
-                </th>
-                <th className="px-3 font-medium">
-                  <button
-                    type="button"
-                    onClick={() => handleSort("state")}
-                    className="hover:text-[var(--text-primary)] cursor-pointer"
-                  >
-                    State{renderSortIcon("state")}
-                  </button>
-                </th>
-                <th className="px-3 font-medium text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--border-subtle)] text-xs">
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-auto">
+          <div className="w-full min-w-[860px] flex flex-col" role="table" aria-label="Open ports and connections">
+            {/* Sticky Header */}
+            <div
+              role="row"
+              style={{ gridTemplateColumns: PORTS_GRID_TEMPLATE }}
+              className="sticky top-0 z-10 grid items-center px-3 h-9 bg-[var(--bg-elevated)] border-b border-[var(--border-subtle)] text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)] select-none shrink-0"
+            >
+              <button
+                type="button"
+                role="columnheader"
+                onClick={() => handleSort("port")}
+                className="text-left hover:text-[var(--text-primary)] cursor-pointer truncate pr-2"
+              >
+                Port{renderSortIcon("port")}
+              </button>
+              <button
+                type="button"
+                role="columnheader"
+                onClick={() => handleSort("protocol")}
+                className="text-left hover:text-[var(--text-primary)] cursor-pointer truncate pr-2"
+              >
+                Proto{renderSortIcon("protocol")}
+              </button>
+              <button
+                type="button"
+                role="columnheader"
+                onClick={() => handleSort("process")}
+                className="text-left hover:text-[var(--text-primary)] cursor-pointer truncate pr-2"
+              >
+                Process{renderSortIcon("process")}
+              </button>
+              <button
+                type="button"
+                role="columnheader"
+                onClick={() => handleSort("pid")}
+                className="text-right hover:text-[var(--text-primary)] cursor-pointer truncate pr-2"
+              >
+                PID{renderSortIcon("pid")}
+              </button>
+              <button
+                type="button"
+                role="columnheader"
+                onClick={() => handleSort("local")}
+                className="text-left hover:text-[var(--text-primary)] cursor-pointer truncate pr-2"
+              >
+                Local Address{renderSortIcon("local")}
+              </button>
+              <button
+                type="button"
+                role="columnheader"
+                onClick={() => handleSort("remote")}
+                className="text-left hover:text-[var(--text-primary)] cursor-pointer truncate pr-2"
+              >
+                Remote Address{renderSortIcon("remote")}
+              </button>
+              <button
+                type="button"
+                role="columnheader"
+                onClick={() => handleSort("state")}
+                className="text-left hover:text-[var(--text-primary)] cursor-pointer truncate pr-2"
+              >
+                State{renderSortIcon("state")}
+              </button>
+              <div role="columnheader" className="text-right pr-1">
+                Actions
+              </div>
+            </div>
+
+            {/* Rows */}
+            <div className="divide-y divide-[var(--border-subtle)] text-xs" role="rowgroup">
               {loading && !snapshot ? (
-                <tr>
-                  <td colSpan={8} className="p-8 text-center text-[var(--text-muted)]">
-                    Scanning open TCP/UDP ports...
-                  </td>
-                </tr>
+                <div className="p-8 text-center text-[var(--text-muted)]">
+                  Scanning open TCP/UDP ports...
+                </div>
               ) : filteredEntries.length === 0 ? (
-                <tr>
-                  <td colSpan={8} className="p-8 text-center text-[var(--text-muted)]">
-                    No ports or connections match the current filter.
-                  </td>
-                </tr>
+                <div className="p-8 text-center text-[var(--text-muted)]">
+                  No ports or connections match the current filter.
+                </div>
               ) : (
                 filteredEntries.map((entry, idx) => {
                   const rowKey = `${entry.protocol}-${entry.localAddress}-${entry.localPort}-${entry.remoteAddress ?? ""}-${entry.remotePort ?? ""}-${entry.pid ?? 0}-${idx}`;
                   const isSelf = entry.pid !== null && hostInfo?.currentPid === entry.pid;
                   const canTerminate = entry.pid !== null && entry.pid > 4 && !isSelf;
                   const isCopied = copiedKey === rowKey;
+                  const localEndpoint = formatEndpoint(entry.localAddress, entry.localPort);
+                  const remoteEndpoint = formatEndpoint(entry.remoteAddress, entry.remotePort);
 
                   return (
-                    <tr
+                    <div
                       key={rowKey}
-                      className="h-9 hover:bg-[var(--bg-hover)] transition-colors"
+                      role="row"
+                      style={{ gridTemplateColumns: PORTS_GRID_TEMPLATE }}
+                      className="grid items-center px-3 h-9 hover:bg-[var(--bg-hover)] transition-colors"
                     >
-                      <td className="px-3 font-mono-num whitespace-nowrap">
-                        <span className="font-semibold text-[var(--text-primary)]">
+                      {/* Port */}
+                      <div role="cell" className="flex items-center gap-1.5 min-w-0 pr-2 font-mono-num">
+                        <span className="font-semibold text-[var(--text-primary)] shrink-0">
                           {entry.localPort}
                         </span>
                         {entry.serviceHint && (
-                          <span className="ml-2 text-[10px] font-sans px-1.5 py-0.5 rounded bg-slate-500/15 text-[var(--text-secondary)]">
+                          <span
+                            className="text-[10px] font-sans px-1.5 py-0.5 rounded bg-slate-500/15 text-[var(--text-secondary)] truncate"
+                            title={entry.serviceHint}
+                          >
                             {entry.serviceHint}
                           </span>
                         )}
-                      </td>
+                      </div>
 
-                      <td className="px-3 whitespace-nowrap">
+                      {/* Protocol */}
+                      <div role="cell" className="pr-2 min-w-0">
                         <span
                           className={`inline-block text-[10px] font-mono-num font-medium uppercase px-1.5 py-0.5 rounded border ${protoBadgeClass(
                             entry.protocol
@@ -598,15 +610,16 @@ export function PortsPage({
                         >
                           {entry.protocol}
                         </span>
-                      </td>
+                      </div>
 
-                      <td className="px-3 max-w-[260px]">
+                      {/* Process */}
+                      <div role="cell" className="min-w-0 pr-2">
                         {entry.pid !== null ? (
                           <button
                             type="button"
                             onClick={() => onInspectProcess(entry.pid!)}
-                            className="inline-flex items-center gap-1.5 text-left font-medium text-[var(--text-primary)] hover:text-sky-400 transition-colors truncate max-w-full cursor-pointer"
-                            title={entry.exePath ?? `Inspect PID ${entry.pid}`}
+                            className="flex items-center gap-1.5 text-left font-medium text-[var(--text-primary)] hover:text-sky-400 transition-colors min-w-0 max-w-full cursor-pointer"
+                            title={entry.exePath ?? entry.processName ?? `Inspect PID ${entry.pid}`}
                           >
                             <span className="truncate">
                               {entry.processName ?? `PID ${entry.pid}`}
@@ -618,19 +631,31 @@ export function PortsPage({
                             )}
                           </button>
                         ) : (
-                          <span className="text-[var(--text-muted)]">System / Unknown</span>
+                          <span className="text-[var(--text-muted)] truncate block">
+                            System / Unknown
+                          </span>
                         )}
-                      </td>
+                      </div>
 
-                      <td className="px-3 text-right font-mono-num text-[var(--text-secondary)] whitespace-nowrap">
+                      {/* PID */}
+                      <div
+                        role="cell"
+                        className="text-right font-mono-num text-[var(--text-secondary)] pr-2 truncate"
+                      >
                         {entry.pid ?? "—"}
-                      </td>
+                      </div>
 
-                      <td className="px-3 font-mono-num text-[var(--text-secondary)] whitespace-nowrap">
-                        <span>{formatEndpoint(entry.localAddress, entry.localPort)}</span>
+                      {/* Local Address */}
+                      <div
+                        role="cell"
+                        className="flex items-center gap-1.5 min-w-0 pr-2 font-mono-num text-[var(--text-secondary)]"
+                      >
+                        <span className="truncate" title={localEndpoint}>
+                          {localEndpoint}
+                        </span>
                         {entry.isListening && (
                           <span
-                            className={`ml-2 text-[10px] font-sans px-1.5 py-0.5 rounded border ${
+                            className={`text-[10px] font-sans px-1.5 py-0.5 rounded border shrink-0 ${
                               entry.isLoopback
                                 ? "bg-slate-500/12 text-[var(--text-muted)] border-[var(--border-subtle)]"
                                 : "bg-amber-500/12 text-amber-500 border-amber-500/30"
@@ -639,76 +664,85 @@ export function PortsPage({
                             {entry.isLoopback ? "Local" : "Exposed"}
                           </span>
                         )}
-                      </td>
+                      </div>
 
-                      <td className="px-3 font-mono-num text-[var(--text-muted)] whitespace-nowrap">
-                        {formatEndpoint(entry.remoteAddress, entry.remotePort)}
-                      </td>
+                      {/* Remote Address */}
+                      <div
+                        role="cell"
+                        className="font-mono-num text-[var(--text-muted)] pr-2 truncate"
+                        title={remoteEndpoint === "—" ? undefined : remoteEndpoint}
+                      >
+                        {remoteEndpoint}
+                      </div>
 
-                      <td className="px-3 whitespace-nowrap">
+                      {/* State */}
+                      <div role="cell" className="pr-2 min-w-0">
                         <span
-                          className={`inline-block text-[10px] font-mono-num font-medium px-1.5 py-0.5 rounded border ${stateBadgeClass(
+                          className={`inline-block text-[10px] font-mono-num font-medium px-1.5 py-0.5 rounded border max-w-full truncate ${stateBadgeClass(
                             entry.state
                           )}`}
                         >
                           {entry.state}
                         </span>
-                      </td>
+                      </div>
 
-                      <td className="px-3 whitespace-nowrap">
-                        <div className="flex items-center justify-end gap-1">
+                      {/* Actions */}
+                      <div role="cell" className="flex items-center justify-end gap-1">
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyEndpoint(entry, rowKey)}
+                          title="Copy local address:port"
+                          aria-label={`Copy ${localEndpoint}`}
+                          className="w-6 h-6 rounded inline-flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-selected)] cursor-pointer shrink-0"
+                        >
+                          {isCopied ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-500" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                        </button>
+
+                        {entry.pid !== null && (
                           <button
                             type="button"
-                            onClick={() => handleCopyEndpoint(entry, rowKey)}
-                            title="Copy local address:port"
-                            className="w-6 h-6 rounded inline-flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-selected)] cursor-pointer"
+                            onClick={() => onInspectProcess(entry.pid!)}
+                            title="Inspect owning process"
+                            aria-label={`Inspect PID ${entry.pid}`}
+                            className="w-6 h-6 rounded inline-flex items-center justify-center text-[var(--text-secondary)] hover:text-sky-400 hover:bg-sky-500/12 cursor-pointer shrink-0"
                           >
-                            {isCopied ? (
-                              <Check className="w-3.5 h-3.5 text-emerald-500" />
-                            ) : (
-                              <Copy className="w-3 h-3" />
-                            )}
+                            <ArrowUpRight className="w-3.5 h-3.5" />
                           </button>
+                        )}
 
-                          {entry.pid !== null && (
+                        {canTerminate && (
+                          <>
                             <button
                               type="button"
-                              onClick={() => onInspectProcess(entry.pid!)}
-                              title="Inspect owning process"
-                              className="w-6 h-6 rounded inline-flex items-center justify-center text-[var(--text-secondary)] hover:text-sky-400 hover:bg-sky-500/12 cursor-pointer"
+                              onClick={() => requestTerminate(entry, false)}
+                              title="End Task (Graceful close)"
+                              aria-label={`End Task PID ${entry.pid}`}
+                              className="w-6 h-6 rounded inline-flex items-center justify-center text-[var(--text-secondary)] hover:text-amber-500 hover:bg-amber-500/12 cursor-pointer shrink-0"
                             >
-                              <ArrowUpRight className="w-3.5 h-3.5" />
+                              <Square className="w-3 h-3" />
                             </button>
-                          )}
-
-                          {canTerminate && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => requestTerminate(entry, false)}
-                                title="End Task (Graceful close)"
-                                className="w-6 h-6 rounded inline-flex items-center justify-center text-[var(--text-secondary)] hover:text-amber-500 hover:bg-amber-500/12 cursor-pointer"
-                              >
-                                <Square className="w-3 h-3" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => requestTerminate(entry, true)}
-                                title="Force Kill"
-                                className="w-6 h-6 rounded inline-flex items-center justify-center text-[var(--text-secondary)] hover:text-rose-500 hover:bg-rose-500/12 cursor-pointer"
-                              >
-                                <Skull className="w-3.5 h-3.5" />
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
+                            <button
+                              type="button"
+                              onClick={() => requestTerminate(entry, true)}
+                              title="Force Kill"
+                              aria-label={`Force Kill PID ${entry.pid}`}
+                              className="w-6 h-6 rounded inline-flex items-center justify-center text-[var(--text-secondary)] hover:text-rose-500 hover:bg-rose-500/12 cursor-pointer shrink-0"
+                            >
+                              <Skull className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
                   );
                 })
               )}
-            </tbody>
-          </table>
+            </div>
+          </div>
         </div>
       </div>
 

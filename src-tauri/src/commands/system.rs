@@ -29,3 +29,13 @@ pub async fn get_telemetry_snapshot(
 ) -> Result<TelemetrySnapshot, AppError> {
     state.monitor.sample().await
 }
+
+#[tauri::command]
+pub async fn copy_to_clipboard(text: String) -> Result<(), AppError> {
+    tokio::task::spawn_blocking(move || crate::platform::copy_to_clipboard(&text))
+        .await
+        .map_err(|err| AppError::OsError {
+            message: format!("Clipboard write task failed: {err}"),
+            code: None,
+        })?
+}

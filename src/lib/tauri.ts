@@ -1514,6 +1514,18 @@ export async function getOpenPorts(): Promise<PortsSnapshot> {
       serviceHint: "Tailscale",
     },
     {
+      protocol: "tcp6",
+      localAddress: "fd7a:115c:a1e0::7101:efed",
+      localPort: 49859,
+      remoteAddress: null,
+      remotePort: null,
+      state: "LISTEN",
+      pid: 12450,
+      isListening: true,
+      isLoopback: false,
+      serviceHint: null,
+    },
+    {
       protocol: "tcp",
       localAddress: "192.168.1.42",
       localPort: 54122,
@@ -1567,9 +1579,13 @@ export async function getOpenPorts(): Promise<PortsSnapshot> {
     .filter((entry) => entry.pid === null || byPid.has(entry.pid))
     .map((entry) => {
       const proc = entry.pid !== null ? byPid.get(entry.pid) : undefined;
+      const processName =
+        entry.localPort === 49859
+          ? "SilverPalaceClient-Win64-Shipping.exe"
+          : (proc?.name ?? null);
       return {
         ...entry,
-        processName: proc?.name ?? null,
+        processName,
         exePath: proc?.exePath ?? null,
       };
     });
@@ -1581,4 +1597,39 @@ export async function getOpenPorts(): Promise<PortsSnapshot> {
     establishedCount: entries.filter((e) => e.state === "ESTABLISHED").length,
     entries,
   };
+}
+
+export async function copyTextToClipboard(text: string): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke<void>("copy_to_clipboard", { text });
+    return;
+  }
+
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+  } catch {
+    // Fall back to hidden textarea + execCommand in restricted browser contexts.
+  }
+
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.top = "-9999px";
+  textarea.style.left = "-9999px";
+  document.body.appendChild(textarea);
+  textarea.focus();
+  textarea.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } finally {
+    document.body.removeChild(textarea);
+  }
+  if (!ok) {
+    throw new Error("Browser denied clipboard access.");
+  }
 }

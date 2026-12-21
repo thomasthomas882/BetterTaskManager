@@ -7,7 +7,7 @@ use windows_sys::Wdk::Graphics::Direct3D::{
     KMTQAITYPE_ADAPTERADDRESS,
 };
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER,
+    CloseHandle, GetLastError, GlobalFree, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER,
     ERROR_INVALID_PARAMETER, ERROR_SUCCESS, HANDLE, HWND, LPARAM, LUID,
 };
 use windows_sys::Win32::NetworkManagement::IpHelper::{
@@ -26,6 +26,11 @@ use windows_sys::Win32::NetworkManagement::Ndis::{
 use windows_sys::Win32::Security::{
     GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
 };
+use windows_sys::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+};
+use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
 use windows_sys::Win32::System::Performance::{
     PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
     PdhOpenQueryW, PdhRemoveCounter, PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA,
@@ -1016,4 +1021,72 @@ fn query_udp_v6() -> Vec<PortEntry> {
         }
     }
     out
+}
+
+/// Writes UTF-16 text directly to the Windows clipboard via Win32 APIs so copying works
+/// reliably in WebView2 without relying on `navigator.clipboard` permissions.
+pub fn copy_to_clipboard(text: &str) -> Result<(), AppError> {
+    let utf16: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let byte_len = utf16.len() * std::mem::size_of::<u16>();
+
+    unsafe {
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len);
+        if hmem.is_null() {
+            return Err(AppError::OsError {
+                message: "Failed to allocate global memory for clipboard text.".to_string(),
+                code: Some(GetLastError() as i32),
+            });
+        }
+
+        let ptr = GlobalLock(hmem);
+        if ptr.is_null() {
+            let err = GetLastError();
+            GlobalFree(hmem);
+            return Err(AppError::OsError {
+                message: "Failed to lock memory for clipboard text.".to_string(),
+                code: Some(err as i32),
+            });
+        }
+
+        std::ptr::copy_nonoverlapping(utf16.as_ptr(), ptr.cast::<u16>(), utf16.len());
+        GlobalUnlock(hmem);
+
+        let mut opened = false;
+        for _ in 0..5 {
+            if OpenClipboard(null_mut()) != 0 {
+                opened = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        if !opened {
+            let err = GetLastError();
+            GlobalFree(hmem);
+            return Err(AppError::OsError {
+                message: format!("Windows clipboard is busy or unavailable (Win32 error {err})."),
+                code: Some(err as i32),
+            });
+        }
+
+        EmptyClipboard();
+        let set_res = SetClipboardData(CF_UNICODETEXT as u32, hmem.cast());
+        let set_err = if set_res.is_null() {
+            Some(GetLastError())
+        } else {
+            None
+        };
+        CloseClipboard();
+
+        if let Some(err) = set_err {
+            // Only free hmem when SetClipboardData failed; on success Windows owns it.
+            GlobalFree(hmem);
+            return Err(AppError::OsError {
+                message: format!("Failed to write text to Windows clipboard (Win32 error {err})."),
+                code: Some(err as i32),
+            });
+        }
+    }
+
+    Ok(())
 }

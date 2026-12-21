@@ -48,6 +48,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::system::get_host_info,
             commands::system::get_telemetry_snapshot,
+            commands::system::copy_to_clipboard,
             commands::process::get_open_ports,
             commands::process::get_process_details,
             commands::process::terminate_process,

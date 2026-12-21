@@ -41,6 +41,7 @@ import {
   statusBadgeClass,
 } from "../lib/format";
 import {
+  copyTextToClipboard,
   getProcessDetails,
   setProcessAffinity,
   setProcessPriority,
@@ -548,10 +549,14 @@ export function ProcessTablePage({
     }
   };
 
-  const handleCopyPath = (path: string) => {
-    void navigator.clipboard?.writeText(path);
-    setCopiedPath(true);
-    window.setTimeout(() => setCopiedPath(false), 1500);
+  const handleCopyPath = async (path: string) => {
+    try {
+      await copyTextToClipboard(path);
+      setCopiedPath(true);
+      window.setTimeout(() => setCopiedPath(false), 1500);
+    } catch (err) {
+      onNotify("error", "Copy failed", parseAppError(err).message);
+    }
   };
 
   // Keyboard navigation inside table
