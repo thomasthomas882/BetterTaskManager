@@ -1,16 +1,19 @@
 import { useCallback, useEffect, useState } from "react";
 import { getConfig, resetConfig, updateSettings } from "../lib/tauri";
+import { setFormattingPreferences } from "../lib/format";
+import {
+  applySettingsToDocument,
+  DEFAULT_CUSTOM_COLORS,
+  DEFAULT_OVERVIEW_WIDGETS,
+  DEFAULT_PROCESS_COLUMNS,
+  DEFAULT_SETTINGS,
+  mergeSettingsWithDefaults,
+} from "../lib/themes";
 import type { AppConfig, AppSettings, ThemePreference } from "../types/models";
 
 const DEFAULT_CONFIG: AppConfig = {
   schemaVersion: 1,
-  settings: {
-    refreshIntervalMs: 1500,
-    theme: "dark",
-    defaultProcessView: "flat",
-    confirmBeforeKill: true,
-    profilePollIntervalMs: 5000,
-  },
+  settings: { ...DEFAULT_SETTINGS },
   performanceProfiles: [],
   cleanupRules: [],
 };
@@ -35,7 +38,10 @@ export function useSettings() {
     getConfig()
       .then((loadedCfg) => {
         if (active) {
-          setConfig(loadedCfg);
+          setConfig({
+            ...loadedCfg,
+            settings: mergeSettingsWithDefaults(loadedCfg.settings),
+          });
           setLoaded(true);
         }
       })
@@ -47,11 +53,15 @@ export function useSettings() {
     };
   }, []);
 
-  // Keep document theme attribute synchronized with settings + OS preference changes
+  // Synchronize theme, colors, density, radius, font scale, and formatters live
   useEffect(() => {
     const apply = () => {
       const resolved = resolveTheme(config.settings.theme);
-      document.documentElement.setAttribute("data-theme", resolved);
+      applySettingsToDocument(config.settings, resolved);
+      setFormattingPreferences({
+        unitSystem: config.settings.unitSystem,
+        use24HourTime: config.settings.use24HourTime,
+      });
     };
     apply();
 
@@ -61,17 +71,24 @@ export function useSettings() {
       return () => mq.removeEventListener("change", apply);
     }
     return undefined;
-  }, [config.settings.theme]);
+  }, [config.settings]);
 
   const saveSettings = useCallback(async (next: AppSettings) => {
-    const updated = await updateSettings(next);
-    setConfig(updated);
+    const merged = mergeSettingsWithDefaults(next);
+    const updated = await updateSettings(merged);
+    setConfig({
+      ...updated,
+      settings: mergeSettingsWithDefaults(updated.settings),
+    });
     return updated;
   }, []);
 
   const patchSettings = useCallback(
     async (partial: Partial<AppSettings>) => {
-      const merged: AppSettings = { ...config.settings, ...partial };
+      const merged = mergeSettingsWithDefaults({
+        ...config.settings,
+        ...partial,
+      });
       return saveSettings(merged);
     },
     [config.settings, saveSettings]
@@ -79,12 +96,41 @@ export function useSettings() {
 
   const refreshConfig = useCallback(async () => {
     const latest = await getConfig();
-    setConfig(latest);
+    setConfig({
+      ...latest,
+      settings: mergeSettingsWithDefaults(latest.settings),
+    });
   }, []);
+
+  const resetAppearance = useCallback(async () => {
+    return saveSettings({
+      ...config.settings,
+      theme: DEFAULT_SETTINGS.theme,
+      themePreset: DEFAULT_SETTINGS.themePreset,
+      customColors: { ...DEFAULT_CUSTOM_COLORS },
+      uiDensity: DEFAULT_SETTINGS.uiDensity,
+      fontScale: DEFAULT_SETTINGS.fontScale,
+      cornerRadius: DEFAULT_SETTINGS.cornerRadius,
+      sidebarMode: DEFAULT_SETTINGS.sidebarMode,
+      sidebarPosition: DEFAULT_SETTINGS.sidebarPosition,
+      showSidebarGauges: DEFAULT_SETTINGS.showSidebarGauges,
+      chartStyle: DEFAULT_SETTINGS.chartStyle,
+      showChartGrid: DEFAULT_SETTINGS.showChartGrid,
+      chartHistoryPoints: DEFAULT_SETTINGS.chartHistoryPoints,
+      overviewColumns: DEFAULT_SETTINGS.overviewColumns,
+      overviewWidgets: { ...DEFAULT_OVERVIEW_WIDGETS },
+      processColumns: { ...DEFAULT_PROCESS_COLUMNS },
+      unitSystem: DEFAULT_SETTINGS.unitSystem,
+      use24HourTime: DEFAULT_SETTINGS.use24HourTime,
+    });
+  }, [config.settings, saveSettings]);
 
   const restoreDefaults = useCallback(async () => {
     const restored = await resetConfig();
-    setConfig(restored);
+    setConfig({
+      ...restored,
+      settings: mergeSettingsWithDefaults(restored.settings),
+    });
     return restored;
   }, []);
 
@@ -95,6 +141,7 @@ export function useSettings() {
     refreshConfig,
     saveSettings,
     patchSettings,
+    resetAppearance,
     restoreDefaults,
   };
 }

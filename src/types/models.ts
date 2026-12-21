@@ -17,6 +17,44 @@ export type ProcessPriority =
 export type MatchMode = "exact" | "substring" | "regex";
 export type ThemePreference = "dark" | "light" | "system";
 export type ProcessViewMode = "flat" | "tree";
+export type UiDensity = "compact" | "comfortable" | "spacious";
+export type CornerRadiusStyle = "sharp" | "rounded" | "pill";
+export type SidebarMode = "expanded" | "compact";
+export type SidebarPosition = "left" | "right";
+export type ChartStyle = "area" | "line" | "step";
+export type OverviewColumns = "auto" | "one" | "two" | "three";
+export type UnitSystem = "binary" | "iec" | "decimal";
+export type StartupTab = "overview" | "processes" | "ports" | "disk" | "profiles";
+
+export interface CustomColors {
+  accentPrimary: string | null;
+  bgApp: string | null;
+  bgSidebar: string | null;
+  bgSurface: string | null;
+  bgElevated: string | null;
+  accentCpu: string | null;
+  accentMem: string | null;
+  accentDisk: string | null;
+  accentNet: string | null;
+  accentGpu: string | null;
+  accentDanger: string | null;
+}
+
+export interface OverviewWidgets {
+  showPerCoreBars: boolean;
+  showDiskCard: boolean;
+  showNetworkCard: boolean;
+  showGpuSection: boolean;
+  showTopConsumers: boolean;
+}
+
+export interface ProcessColumnVisibility {
+  status: boolean;
+  disk: boolean;
+  gpu: boolean;
+  priority: boolean;
+  user: boolean;
+}
 
 export interface PlatformCapabilities {
   canSetPriority: boolean;
@@ -307,6 +345,24 @@ export interface AppSettings {
   defaultProcessView: ProcessViewMode;
   confirmBeforeKill: boolean;
   profilePollIntervalMs: number;
+  themePreset: string;
+  customColors: CustomColors;
+  uiDensity: UiDensity;
+  fontScale: number;
+  cornerRadius: CornerRadiusStyle;
+  sidebarMode: SidebarMode;
+  sidebarPosition: SidebarPosition;
+  showSidebarGauges: boolean;
+  defaultTab: StartupTab;
+  chartStyle: ChartStyle;
+  showChartGrid: boolean;
+  chartHistoryPoints: number;
+  overviewColumns: OverviewColumns;
+  overviewWidgets: OverviewWidgets;
+  processColumns: ProcessColumnVisibility;
+  unitSystem: UnitSystem;
+  use24HourTime: boolean;
+  portsRefreshIntervalMs: number;
 }
 
 export interface AppConfig {

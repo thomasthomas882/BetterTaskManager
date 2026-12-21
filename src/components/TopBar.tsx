@@ -128,7 +128,7 @@ export function TopBar({
             aria-label="Refresh interval"
             value={refreshIntervalMs}
             onChange={(e) => onChangeInterval(Number(e.target.value))}
-            className="h-8 px-2 rounded-md text-xs font-mono-num bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[var(--text-primary)] focus:outline-none focus:border-sky-500 cursor-pointer"
+            className="h-8 px-2 rounded-md text-xs font-mono-num bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[var(--text-primary)] focus-accent cursor-pointer"
           >
             {INTERVAL_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>

@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { priorityLabel } from "./format";
+import { DEFAULT_SETTINGS } from "./themes";
 import type {
   AppConfig,
   AppSettings,
@@ -77,11 +78,7 @@ let demoTick = 0;
 let demoConfig: AppConfig = {
   schemaVersion: 1,
   settings: {
-    refreshIntervalMs: 1500,
-    theme: "dark",
-    defaultProcessView: "flat",
-    confirmBeforeKill: true,
-    profilePollIntervalMs: 5000,
+    ...DEFAULT_SETTINGS,
   },
   performanceProfiles: [
     {
@@ -895,7 +892,7 @@ export async function updateSettings(settings: AppSettings): Promise<AppConfig> 
   if (isTauriRuntime()) {
     return invoke<AppConfig>("update_settings", { settings });
   }
-  demoConfig = { ...demoConfig, settings: { ...settings } };
+  demoConfig = { ...demoConfig, settings: structuredClone(settings) };
   return structuredClone(demoConfig);
 }
 
@@ -905,13 +902,7 @@ export async function resetConfig(): Promise<AppConfig> {
   }
   demoConfig = {
     schemaVersion: 1,
-    settings: {
-      refreshIntervalMs: 1500,
-      theme: "dark",
-      defaultProcessView: "flat",
-      confirmBeforeKill: true,
-      profilePollIntervalMs: 5000,
-    },
+    settings: structuredClone(DEFAULT_SETTINGS),
     performanceProfiles: [],
     cleanupRules: [],
   };

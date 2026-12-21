@@ -2,20 +2,38 @@ import type {
   MatchMode,
   ProcessPriority,
   StructuredAppError,
+  UnitSystem,
 } from "../types/models";
+
+let currentUnitSystem: UnitSystem = "binary";
+let currentUse24Hour = true;
+
+export function setFormattingPreferences(prefs: {
+  unitSystem: UnitSystem;
+  use24HourTime: boolean;
+}): void {
+  currentUnitSystem = prefs.unitSystem;
+  currentUse24Hour = prefs.use24HourTime;
+}
 
 export function formatBytes(bytes: number | null | undefined, decimals = 1): string {
   if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) {
     return "—";
   }
-  if (bytes < 1024) {
+  const base = currentUnitSystem === "decimal" ? 1000 : 1024;
+  if (bytes < base) {
     return `${Math.round(bytes)} B`;
   }
-  const units = ["KB", "MB", "GB", "TB", "PB"];
-  let value = bytes / 1024;
+  const units =
+    currentUnitSystem === "iec"
+      ? ["KiB", "MiB", "GiB", "TiB", "PiB"]
+      : currentUnitSystem === "decimal"
+        ? ["kB", "MB", "GB", "TB", "PB"]
+        : ["KB", "MB", "GB", "TB", "PB"];
+  let value = bytes / base;
   let unitIdx = 0;
-  while (value >= 1024 && unitIdx < units.length - 1) {
-    value /= 1024;
+  while (value >= base && unitIdx < units.length - 1) {
+    value /= base;
     unitIdx++;
   }
   const fixed = value >= 100 ? 0 : decimals;
@@ -75,7 +93,7 @@ export function formatRelativeAge(epochSecs: number | null | undefined): string 
 export function formatTimeShort(timestampMs: number): string {
   const d = new Date(timestampMs);
   return d.toLocaleTimeString([], {
-    hour12: false,
+    hour12: !currentUse24Hour,
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",

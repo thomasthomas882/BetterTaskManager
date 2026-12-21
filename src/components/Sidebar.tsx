@@ -3,24 +3,34 @@ import {
   Cpu,
   HardDrive,
   ListTree,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plug,
   Settings,
   Sliders,
 } from "lucide-react";
-import type { ActiveTab, SystemOverview } from "../types/models";
+import type {
+  ActiveTab,
+  SidebarMode,
+  SidebarPosition,
+  SystemOverview,
+} from "../types/models";
 import { formatPercent } from "../lib/format";
 
 interface SidebarProps {
   activeTab: ActiveTab;
   onSelectTab: (tab: ActiveTab) => void;
   system: SystemOverview | null;
+  sidebarMode: SidebarMode;
+  sidebarPosition: SidebarPosition;
+  showGauges: boolean;
+  onToggleSidebarMode: () => void;
 }
 
 interface NavItem {
   id: ActiveTab;
   label: string;
   icon: typeof Activity;
-  badge?: string;
 }
 
 const PRIMARY_ITEMS: NavItem[] = [
@@ -31,28 +41,63 @@ const PRIMARY_ITEMS: NavItem[] = [
   { id: "profiles", label: "Performance Profiles", icon: Sliders },
 ];
 
-export function Sidebar({ activeTab, onSelectTab, system }: SidebarProps) {
+export function Sidebar({
+  activeTab,
+  onSelectTab,
+  system,
+  sidebarMode,
+  sidebarPosition,
+  showGauges,
+  onToggleSidebarMode,
+}: SidebarProps) {
+  const isCompact = sidebarMode === "compact";
+  const borderClass = sidebarPosition === "right" ? "border-l" : "border-r";
+
   return (
     <aside
-      className="w-60 shrink-0 flex flex-col justify-between border-r border-[var(--border-subtle)] select-none"
+      className={`${
+        isCompact ? "w-16" : "w-60"
+      } shrink-0 flex flex-col justify-between ${borderClass} border-[var(--border-subtle)] select-none transition-[width] duration-150`}
       style={{ backgroundColor: "var(--bg-sidebar)" }}
     >
       <div>
-        <div className="h-14 px-4 flex items-center gap-2.5 border-b border-[var(--border-subtle)]">
-          <div className="w-7 h-7 rounded-md bg-sky-500/15 border border-sky-500/25 flex items-center justify-center text-sky-400">
-            <Cpu className="w-4 h-4" />
-          </div>
-          <div className="min-w-0">
-            <div className="text-sm font-semibold tracking-tight text-[var(--text-primary)] truncate">
-              Better Task Manager
+        <div
+          className={`h-14 ${
+            isCompact ? "px-2 justify-center" : "px-3.5 justify-between"
+          } flex items-center gap-2 border-b border-[var(--border-subtle)]`}
+        >
+          {!isCompact && (
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-7 h-7 rounded-md badge-accent flex items-center justify-center shrink-0">
+                <Cpu className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm font-semibold tracking-tight text-[var(--text-primary)] truncate">
+                  Better Task Manager
+                </div>
+                <div className="text-[11px] text-[var(--text-muted)] truncate">
+                  System &amp; Process Utility
+                </div>
+              </div>
             </div>
-            <div className="text-[11px] text-[var(--text-muted)] truncate">
-              System &amp; Process Utility
-            </div>
-          </div>
+          )}
+
+          <button
+            type="button"
+            onClick={onToggleSidebarMode}
+            title={isCompact ? "Expand sidebar" : "Collapse sidebar to icon rail"}
+            aria-label={isCompact ? "Expand sidebar" : "Collapse sidebar"}
+            className="w-7 h-7 rounded-md inline-flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] shrink-0 cursor-pointer"
+          >
+            {isCompact ? (
+              <PanelLeftOpen className="w-4 h-4" />
+            ) : (
+              <PanelLeftClose className="w-4 h-4" />
+            )}
+          </button>
         </div>
 
-        <nav className="p-2.5 flex flex-col gap-1" aria-label="Primary Navigation">
+        <nav className="p-2 flex flex-col gap-1" aria-label="Primary Navigation">
           {PRIMARY_ITEMS.map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
@@ -60,35 +105,33 @@ export function Sidebar({ activeTab, onSelectTab, system }: SidebarProps) {
               <button
                 key={item.id}
                 type="button"
+                title={isCompact ? item.label : undefined}
+                aria-label={item.label}
                 onClick={() => onSelectTab(item.id)}
-                className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-md text-[13px] font-medium transition-colors cursor-pointer ${
+                style={{ borderRadius: "var(--radius-control)" }}
+                className={`w-full flex items-center ${
+                  isCompact ? "justify-center px-2 py-2.5" : "gap-2.5 px-3 py-2"
+                } text-[13px] font-medium transition-colors cursor-pointer ${
                   isActive
                     ? "bg-[var(--bg-selected)] text-[var(--text-primary)]"
                     : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 }`}
               >
-                <span className="flex items-center gap-2.5 min-w-0">
-                  <Icon
-                    className={`w-4 h-4 shrink-0 ${
-                      isActive ? "text-sky-400" : "text-[var(--text-muted)]"
-                    }`}
-                  />
-                  <span className="truncate">{item.label}</span>
-                </span>
-                {item.badge && (
-                  <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-500/15 text-[var(--text-muted)] whitespace-nowrap shrink-0">
-                    {item.badge}
-                  </span>
-                )}
+                <Icon
+                  className={`w-4 h-4 shrink-0 ${
+                    isActive ? "text-accent" : "text-[var(--text-muted)]"
+                  }`}
+                />
+                {!isCompact && <span className="truncate">{item.label}</span>}
               </button>
             );
           })}
         </nav>
       </div>
 
-      <div className="p-2.5 border-t border-[var(--border-subtle)] flex flex-col gap-2.5">
-        {system && (
-          <div className="px-2.5 py-2 rounded-md surface-card flex flex-col gap-2">
+      <div className="p-2 border-t border-[var(--border-subtle)] flex flex-col gap-2">
+        {system && showGauges && !isCompact && (
+          <div className="px-2.5 py-2 surface-card flex flex-col gap-2">
             <div>
               <div className="flex items-center justify-between text-[11px] mb-1">
                 <span className="text-[var(--text-secondary)]">CPU Load</span>
@@ -129,8 +172,13 @@ export function Sidebar({ activeTab, onSelectTab, system }: SidebarProps) {
 
         <button
           type="button"
+          title={isCompact ? "Settings" : undefined}
+          aria-label="Settings"
           onClick={() => onSelectTab("settings")}
-          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-[13px] font-medium transition-colors cursor-pointer ${
+          style={{ borderRadius: "var(--radius-control)" }}
+          className={`w-full flex items-center ${
+            isCompact ? "justify-center px-2 py-2.5" : "gap-2.5 px-3 py-2"
+          } text-[13px] font-medium transition-colors cursor-pointer ${
             activeTab === "settings"
               ? "bg-[var(--bg-selected)] text-[var(--text-primary)]"
               : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -138,10 +186,10 @@ export function Sidebar({ activeTab, onSelectTab, system }: SidebarProps) {
         >
           <Settings
             className={`w-4 h-4 shrink-0 ${
-              activeTab === "settings" ? "text-sky-400" : "text-[var(--text-muted)]"
+              activeTab === "settings" ? "text-accent" : "text-[var(--text-muted)]"
             }`}
           />
-          <span>Settings</span>
+          {!isCompact && <span>Settings</span>}
         </button>
       </div>
     </aside>

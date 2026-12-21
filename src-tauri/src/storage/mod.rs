@@ -54,6 +54,27 @@ impl ConfigStore {
     pub fn update_settings(&self, mut settings: AppSettings) -> Result<AppConfig, AppError> {
         settings.refresh_interval_ms = settings.refresh_interval_ms.clamp(500, 30_000);
         settings.profile_poll_interval_ms = settings.profile_poll_interval_ms.clamp(1_000, 60_000);
+        settings.ports_refresh_interval_ms = settings.ports_refresh_interval_ms.clamp(1_000, 30_000);
+        settings.font_scale = settings.font_scale.clamp(85, 125);
+        settings.chart_history_points = settings.chart_history_points.clamp(20, 300);
+
+        if settings.theme_preset.trim().is_empty() {
+            settings.theme_preset = "slate".to_string();
+        } else {
+            settings.theme_preset = settings.theme_preset.trim().to_ascii_lowercase();
+        }
+
+        sanitize_hex_color(&mut settings.custom_colors.accent_primary);
+        sanitize_hex_color(&mut settings.custom_colors.bg_app);
+        sanitize_hex_color(&mut settings.custom_colors.bg_sidebar);
+        sanitize_hex_color(&mut settings.custom_colors.bg_surface);
+        sanitize_hex_color(&mut settings.custom_colors.bg_elevated);
+        sanitize_hex_color(&mut settings.custom_colors.accent_cpu);
+        sanitize_hex_color(&mut settings.custom_colors.accent_mem);
+        sanitize_hex_color(&mut settings.custom_colors.accent_disk);
+        sanitize_hex_color(&mut settings.custom_colors.accent_net);
+        sanitize_hex_color(&mut settings.custom_colors.accent_gpu);
+        sanitize_hex_color(&mut settings.custom_colors.accent_danger);
 
         let mut guard = self.config.write().map_err(|_| AppError::StorageError {
             message: "Configuration lock was poisoned.".to_string(),
@@ -410,10 +431,26 @@ fn save_atomic(path: &Path, config: &AppConfig) -> Result<(), AppError> {
     Ok(())
 }
 
+fn sanitize_hex_color(slot: &mut Option<String>) {
+    let valid = slot.as_deref().and_then(|raw| {
+        let trimmed = raw.trim();
+        let hex = trimmed.strip_prefix('#')?;
+        if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            Some(format!("#{}", hex.to_ascii_lowercase()))
+        } else {
+            None
+        }
+    });
+    *slot = valid;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{ProcessPriority, ProcessViewMode, ThemePreference};
+    use crate::models::{
+        ChartStyle, CornerRadiusStyle, OverviewColumns, ProcessPriority, ProcessViewMode,
+        SidebarMode, SidebarPosition, StartupTab, ThemePreference, UiDensity, UnitSystem,
+    };
 
     fn temp_config_path(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -433,23 +470,105 @@ mod tests {
         let initial = store.get_config().expect("get initial");
         assert_eq!(initial.settings.refresh_interval_ms, 1500);
         assert_eq!(initial.settings.theme, ThemePreference::Dark);
+        assert_eq!(initial.settings.theme_preset, "slate");
+        assert_eq!(initial.settings.font_scale, 100);
 
-        let updated = AppSettings {
+        let mut updated = AppSettings {
             refresh_interval_ms: 1000,
             theme: ThemePreference::Light,
             default_process_view: ProcessViewMode::Tree,
             confirm_before_kill: false,
             profile_poll_interval_ms: 3000,
+            theme_preset: "gruvbox".to_string(),
+            ui_density: UiDensity::Compact,
+            font_scale: 110,
+            corner_radius: CornerRadiusStyle::Pill,
+            sidebar_mode: SidebarMode::Compact,
+            sidebar_position: SidebarPosition::Right,
+            show_sidebar_gauges: false,
+            default_tab: StartupTab::Ports,
+            chart_style: ChartStyle::Step,
+            show_chart_grid: false,
+            chart_history_points: 120,
+            overview_columns: OverviewColumns::Three,
+            unit_system: UnitSystem::Iec,
+            use_24_hour_time: false,
+            ports_refresh_interval_ms: 2000,
+            ..AppSettings::default()
         };
-        store
+        updated.custom_colors.accent_primary = Some("#FABD2F".to_string());
+        updated.overview_widgets.show_top_consumers = false;
+        updated.process_columns.user = true;
+
+        let saved = store
             .update_settings(updated.clone())
             .expect("update settings");
+        assert_eq!(
+            saved.settings.custom_colors.accent_primary.as_deref(),
+            Some("#fabd2f")
+        );
 
         let reloaded = ConfigStore::with_path(path.clone()).expect("reload store");
-        assert_eq!(reloaded.get_config().expect("get reloaded").settings, updated);
+        let loaded = reloaded.get_config().expect("get reloaded").settings;
+        assert_eq!(loaded.theme_preset, "gruvbox");
+        assert_eq!(loaded.ui_density, UiDensity::Compact);
+        assert_eq!(loaded.sidebar_position, SidebarPosition::Right);
+        assert_eq!(loaded.unit_system, UnitSystem::Iec);
+        assert!(!loaded.overview_widgets.show_top_consumers);
+        assert!(loaded.process_columns.user);
 
         let reset = reloaded.reset_to_defaults().expect("reset defaults");
         assert_eq!(reset.settings, AppSettings::default());
+
+        if let Some(parent) = path.parent() {
+            let _ = fs::remove_dir_all(parent);
+        }
+    }
+
+    #[test]
+    fn legacy_v01_config_deserializes_with_defaults_and_sanitizes_invalid_values() {
+        let path = temp_config_path("legacy_v01");
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("create parent");
+        }
+        let legacy_json = r#"{
+            "schemaVersion": 1,
+            "settings": {
+                "refreshIntervalMs": 2000,
+                "theme": "dark",
+                "defaultProcessView": "flat",
+                "confirmBeforeKill": true,
+                "profilePollIntervalMs": 5000
+            },
+            "performanceProfiles": [],
+            "cleanupRules": []
+        }"#;
+        fs::write(&path, legacy_json).expect("write legacy config");
+
+        let store = ConfigStore::with_path(path.clone()).expect("load legacy");
+        let cfg = store.get_config().expect("get config");
+        assert_eq!(cfg.settings.refresh_interval_ms, 2000);
+        assert_eq!(cfg.settings.theme_preset, "slate");
+        assert_eq!(cfg.settings.font_scale, 100);
+        assert_eq!(cfg.settings.chart_history_points, 60);
+        assert_eq!(cfg.settings.ports_refresh_interval_ms, 3000);
+        assert!(cfg.settings.overview_widgets.show_gpu_section);
+
+        let mut bad = cfg.settings.clone();
+        bad.font_scale = 999;
+        bad.chart_history_points = 5;
+        bad.ports_refresh_interval_ms = 50;
+        bad.theme_preset = "   ".to_string();
+        bad.custom_colors.accent_primary = Some("not-a-color".to_string());
+        bad.custom_colors.bg_app = Some("#112233".to_string());
+
+        let sanitized = store.update_settings(bad).expect("sanitize settings").settings;
+        assert_eq!(sanitized.font_scale, 125);
+        assert_eq!(sanitized.chart_history_points, 20);
+        assert_eq!(sanitized.ports_refresh_interval_ms, 1000);
+        assert_eq!(sanitized.theme_preset, "slate");
+        assert_eq!(sanitized.custom_colors.accent_primary, None);
+        assert_eq!(sanitized.custom_colors.bg_app.as_deref(), Some("#112233"));
 
         if let Some(parent) = path.parent() {
             let _ = fs::remove_dir_all(parent);

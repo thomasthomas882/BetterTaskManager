@@ -20,6 +20,7 @@ import type {
   PortsSnapshot,
   ProcessSummary,
   StructuredAppError,
+  UiDensity,
 } from "../types/models";
 import { formatTimeShort, parseAppError } from "../lib/format";
 import { copyTextToClipboard, getOpenPorts, terminateProcess } from "../lib/tauri";
@@ -38,6 +39,8 @@ interface PortsPageProps {
   hostInfo: HostInfo | null;
   paused: boolean;
   confirmBeforeKill: boolean;
+  uiDensity: UiDensity;
+  refreshIntervalMs: number;
   onInspectProcess: (pid: number) => void;
   onNotify: (kind: "success" | "error", title: string, detail?: string) => void;
   onRefreshTelemetry: () => void;
@@ -73,10 +76,18 @@ export function PortsPage({
   hostInfo,
   paused,
   confirmBeforeKill,
+  uiDensity,
+  refreshIntervalMs,
   onInspectProcess,
   onNotify,
   onRefreshTelemetry,
 }: PortsPageProps) {
+  const rowHeightClass =
+    uiDensity === "compact"
+      ? "h-[30px]"
+      : uiDensity === "spacious"
+        ? "h-[42px]"
+        : "h-9";
   const [snapshot, setSnapshot] = useState<PortsSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -121,9 +132,9 @@ export function PortsPage({
     if (paused) return undefined;
     const id = window.setInterval(() => {
       void loadPorts(false);
-    }, 3000);
+    }, Math.max(1000, refreshIntervalMs || 3000));
     return () => window.clearInterval(id);
-  }, [paused, loadPorts]);
+  }, [paused, refreshIntervalMs, loadPorts]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -236,9 +247,9 @@ export function PortsPage({
   const renderSortIcon = (key: SortKey) => {
     if (sortKey !== key) return null;
     return sortDir === "asc" ? (
-      <ArrowUp className="w-3 h-3 text-sky-400 inline ml-1" />
+      <ArrowUp className="w-3 h-3 text-accent inline ml-1" />
     ) : (
-      <ArrowDown className="w-3 h-3 text-sky-400 inline ml-1" />
+      <ArrowDown className="w-3 h-3 text-accent inline ml-1" />
     );
   };
 
@@ -409,7 +420,7 @@ export function PortsPage({
               }}
               placeholder="Filter port, process, PID, IP, or service ( / )"
               aria-label="Filter open ports"
-              className="w-full h-8 pl-8 pr-7 rounded-md text-xs bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-sky-500"
+              className="w-full h-8 pl-8 pr-7 rounded-md text-xs bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus-accent"
             />
             {search && (
               <button
@@ -584,7 +595,7 @@ export function PortsPage({
                       key={rowKey}
                       role="row"
                       style={{ gridTemplateColumns: PORTS_GRID_TEMPLATE }}
-                      className="grid items-center px-3 h-9 hover:bg-[var(--bg-hover)] transition-colors"
+                      className={`grid items-center px-3 ${rowHeightClass} hover:bg-[var(--bg-hover)] transition-colors`}
                     >
                       {/* Port */}
                       <div role="cell" className="flex items-center gap-1.5 min-w-0 pr-2 font-mono-num">
@@ -708,7 +719,7 @@ export function PortsPage({
                             onClick={() => onInspectProcess(entry.pid!)}
                             title="Inspect owning process"
                             aria-label={`Inspect PID ${entry.pid}`}
-                            className="w-6 h-6 rounded inline-flex items-center justify-center text-[var(--text-secondary)] hover:text-sky-400 hover:bg-sky-500/12 cursor-pointer shrink-0"
+                            className="w-6 h-6 rounded inline-flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--accent-primary)] hover:bg-[var(--accent-primary-soft)] cursor-pointer shrink-0"
                           >
                             <ArrowUpRight className="w-3.5 h-3.5" />
                           </button>

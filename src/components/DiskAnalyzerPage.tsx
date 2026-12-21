@@ -528,7 +528,7 @@ export function DiskAnalyzerPage({
                   }}
                   placeholder="Enter drive or folder path (e.g. C:\Users\...)"
                   aria-label="Scan directory path"
-                  className="w-full h-9 pl-9 pr-3 rounded-md text-xs font-mono-num bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus:outline-none focus:border-sky-500"
+                  className="w-full h-9 pl-9 pr-3 rounded-md text-xs font-mono-num bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus-accent"
                 />
               </div>
 
@@ -555,7 +555,7 @@ export function DiskAnalyzerPage({
                 <button
                   type="button"
                   onClick={() => void handleStartScan()}
-                  className="h-9 px-4 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 bg-sky-600 hover:bg-sky-500 text-white cursor-pointer"
+                  className="h-9 px-4 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 btn-primary cursor-pointer"
                 >
                   <Play className="w-3.5 h-3.5" />
                   <span>Scan Space</span>
@@ -724,7 +724,7 @@ export function DiskAnalyzerPage({
                       <button
                         type="button"
                         onClick={() => void loadSubtree(subtree.scanId, selectedNode.path)}
-                        className="h-7 px-2.5 rounded bg-sky-600 hover:bg-sky-500 text-white font-medium cursor-pointer"
+                        className="h-7 px-2.5 rounded btn-primary font-medium cursor-pointer"
                       >
                         Zoom In
                       </button>
@@ -948,7 +948,7 @@ export function DiskAnalyzerPage({
               <button
                 type="button"
                 onClick={() => openRuleEditor()}
-                className="h-8 px-3.5 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 bg-sky-600 hover:bg-sky-500 text-white cursor-pointer"
+                className="h-8 px-3.5 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 btn-primary cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>New Rule</span>
@@ -976,7 +976,7 @@ export function DiskAnalyzerPage({
                         checked={rule.enabled}
                         onChange={() => void handleToggleRule(rule)}
                         aria-label={`Enable rule ${rule.name}`}
-                        className="w-4 h-4 accent-sky-500 cursor-pointer"
+                        className="w-4 h-4 cursor-pointer"
                       />
                       <span className="text-sm font-semibold text-[var(--text-primary)] truncate">
                         {rule.name}
@@ -1028,7 +1028,7 @@ export function DiskAnalyzerPage({
                       type="button"
                       disabled={previewBusyId === rule.id}
                       onClick={() => void handleRunDryRun(rule)}
-                      className="h-8 px-3 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 bg-sky-600 hover:bg-sky-500 text-white disabled:opacity-50 cursor-pointer"
+                      className="h-8 px-3 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 btn-primary disabled:opacity-50 cursor-pointer"
                     >
                       <Play className="w-3.5 h-3.5" />
                       <span>
@@ -1165,7 +1165,7 @@ export function DiskAnalyzerPage({
                     setEditingRule({ ...editingRule, name: e.target.value })
                   }
                   placeholder="e.g. Old Temp & Dump Files"
-                  className="h-9 px-3 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus:outline-none focus:border-sky-500"
+                  className="h-9 px-3 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus-accent"
                 />
               </label>
 
@@ -1182,7 +1182,7 @@ export function DiskAnalyzerPage({
                       setEditingRule({ ...editingRule, targetPath: e.target.value })
                     }
                     placeholder="C:\Users\name\AppData\Local\Temp"
-                    className="flex-1 h-9 px-3 rounded font-mono-num bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus:outline-none focus:border-sky-500"
+                    className="flex-1 h-9 px-3 rounded font-mono-num bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus-accent"
                   />
                   <button
                     type="button"
@@ -1210,7 +1210,7 @@ export function DiskAnalyzerPage({
                   value={extText}
                   onChange={(e) => setExtText(e.target.value)}
                   placeholder="tmp, log, dmp, bak"
-                  className="h-9 px-3 rounded font-mono-num bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus:outline-none focus:border-sky-500"
+                  className="h-9 px-3 rounded font-mono-num bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus-accent"
                 />
               </label>
 
@@ -1225,7 +1225,7 @@ export function DiskAnalyzerPage({
                     value={minAgeText}
                     onChange={(e) => setMinAgeText(e.target.value)}
                     placeholder="Any"
-                    className="h-9 px-3 rounded font-mono-num bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus:outline-none focus:border-sky-500"
+                    className="h-9 px-3 rounded font-mono-num bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus-accent"
                   />
                 </label>
 
@@ -1239,7 +1239,7 @@ export function DiskAnalyzerPage({
                     value={minSizeMbText}
                     onChange={(e) => setMinSizeMbText(e.target.value)}
                     placeholder="Any"
-                    className="h-9 px-3 rounded font-mono-num bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus:outline-none focus:border-sky-500"
+                    className="h-9 px-3 rounded font-mono-num bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus-accent"
                   />
                 </label>
               </div>
@@ -1252,7 +1252,7 @@ export function DiskAnalyzerPage({
                     onChange={(e) =>
                       setEditingRule({ ...editingRule, recursive: e.target.checked })
                     }
-                    className="w-4 h-4 accent-sky-500"
+                    className="w-4 h-4"
                   />
                   <span className="text-[var(--text-primary)]">
                     Scan subdirectories recursively
@@ -1266,7 +1266,7 @@ export function DiskAnalyzerPage({
                     onChange={(e) =>
                       setEditingRule({ ...editingRule, useTrash: e.target.checked })
                     }
-                    className="w-4 h-4 accent-sky-500"
+                    className="w-4 h-4"
                   />
                   <span className="text-[var(--text-primary)]">
                     Move matched files to OS Recycle Bin / Trash (Recommended)
@@ -1289,7 +1289,7 @@ export function DiskAnalyzerPage({
                     onChange={(e) =>
                       setEditingRule({ ...editingRule, skipLocked: e.target.checked })
                     }
-                    className="w-4 h-4 accent-sky-500"
+                    className="w-4 h-4"
                   />
                   <span className="text-[var(--text-primary)]">
                     Skip locked or in-use files gracefully
@@ -1309,7 +1309,7 @@ export function DiskAnalyzerPage({
               <button
                 type="submit"
                 disabled={ruleSaving}
-                className="h-8 px-4 rounded text-xs font-semibold bg-sky-600 hover:bg-sky-500 text-white disabled:opacity-50 cursor-pointer"
+                className="h-8 px-4 rounded text-xs font-semibold btn-primary disabled:opacity-50 cursor-pointer"
               >
                 {ruleSaving ? "Saving..." : "Save Rule"}
               </button>
@@ -1453,7 +1453,7 @@ export function DiskAnalyzerPage({
                                   return next;
                                 });
                               }}
-                              className="w-3.5 h-3.5 accent-sky-500 shrink-0"
+                              className="w-3.5 h-3.5 shrink-0"
                             />
                             <span className="font-mono-num text-[11px] text-[var(--text-primary)] truncate">
                               {m.path}

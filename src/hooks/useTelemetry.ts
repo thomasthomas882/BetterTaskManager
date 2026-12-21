@@ -10,7 +10,7 @@ import { parseAppError } from "../lib/format";
 
 const MAX_HISTORY_POINTS = 60;
 
-export function useTelemetry(refreshIntervalMs: number) {
+export function useTelemetry(refreshIntervalMs: number, maxHistoryPoints = 60) {
   const [hostInfo, setHostInfo] = useState<HostInfo | null>(null);
   const [snapshot, setSnapshot] = useState<TelemetrySnapshot | null>(null);
   const [history, setHistory] = useState<HistoryPoint[]>([]);
@@ -20,6 +20,16 @@ export function useTelemetry(refreshIntervalMs: number) {
 
   const isFetchingRef = useRef(false);
   const mountedRef = useRef(true);
+  const maxPointsRef = useRef(MAX_HISTORY_POINTS);
+
+  const clampedMax = Math.max(20, Math.min(300, Math.round(maxHistoryPoints || MAX_HISTORY_POINTS)));
+  maxPointsRef.current = clampedMax;
+
+  useEffect(() => {
+    setHistory((prev) =>
+      prev.length > clampedMax ? prev.slice(prev.length - clampedMax) : prev
+    );
+  }, [clampedMax]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -61,9 +71,10 @@ export function useTelemetry(refreshIntervalMs: number) {
       };
 
       setHistory((prev) => {
+        const limit = maxPointsRef.current;
         const appended = [...prev, point];
-        return appended.length > MAX_HISTORY_POINTS
-          ? appended.slice(appended.length - MAX_HISTORY_POINTS)
+        return appended.length > limit
+          ? appended.slice(appended.length - limit)
           : appended;
       });
     } catch (err) {

@@ -31,8 +31,199 @@ impl Default for ProcessViewMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiDensity {
+    Compact,
+    Comfortable,
+    Spacious,
+}
+
+impl Default for UiDensity {
+    fn default() -> Self {
+        Self::Comfortable
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CornerRadiusStyle {
+    Sharp,
+    Rounded,
+    Pill,
+}
+
+impl Default for CornerRadiusStyle {
+    fn default() -> Self {
+        Self::Rounded
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarMode {
+    Expanded,
+    Compact,
+}
+
+impl Default for SidebarMode {
+    fn default() -> Self {
+        Self::Expanded
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarPosition {
+    Left,
+    Right,
+}
+
+impl Default for SidebarPosition {
+    fn default() -> Self {
+        Self::Left
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChartStyle {
+    Area,
+    Line,
+    Step,
+}
+
+impl Default for ChartStyle {
+    fn default() -> Self {
+        Self::Area
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverviewColumns {
+    Auto,
+    One,
+    Two,
+    Three,
+}
+
+impl Default for OverviewColumns {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnitSystem {
+    Binary,
+    Iec,
+    Decimal,
+}
+
+impl Default for UnitSystem {
+    fn default() -> Self {
+        Self::Binary
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartupTab {
+    Overview,
+    Processes,
+    Ports,
+    Disk,
+    Profiles,
+}
+
+impl Default for StartupTab {
+    fn default() -> Self {
+        Self::Overview
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CustomColors {
+    pub accent_primary: Option<String>,
+    pub bg_app: Option<String>,
+    pub bg_sidebar: Option<String>,
+    pub bg_surface: Option<String>,
+    pub bg_elevated: Option<String>,
+    pub accent_cpu: Option<String>,
+    pub accent_mem: Option<String>,
+    pub accent_disk: Option<String>,
+    pub accent_net: Option<String>,
+    pub accent_gpu: Option<String>,
+    pub accent_danger: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OverviewWidgets {
+    #[serde(default = "default_true")]
+    pub show_per_core_bars: bool,
+    #[serde(default = "default_true")]
+    pub show_disk_card: bool,
+    #[serde(default = "default_true")]
+    pub show_network_card: bool,
+    #[serde(default = "default_true")]
+    pub show_gpu_section: bool,
+    #[serde(default = "default_true")]
+    pub show_top_consumers: bool,
+}
+
+impl Default for OverviewWidgets {
+    fn default() -> Self {
+        Self {
+            show_per_core_bars: true,
+            show_disk_card: true,
+            show_network_card: true,
+            show_gpu_section: true,
+            show_top_consumers: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProcessColumnVisibility {
+    #[serde(default = "default_true")]
+    pub status: bool,
+    #[serde(default = "default_true")]
+    pub disk: bool,
+    #[serde(default = "default_true")]
+    pub gpu: bool,
+    #[serde(default = "default_true")]
+    pub priority: bool,
+    #[serde(default)]
+    pub user: bool,
+}
+
+impl Default for ProcessColumnVisibility {
+    fn default() -> Self {
+        Self {
+            status: true,
+            disk: true,
+            gpu: true,
+            priority: true,
+            user: false,
+        }
+    }
+}
+
 fn default_refresh_interval_ms() -> u64 {
     1500
+}
+
+fn default_ports_refresh_interval_ms() -> u64 {
+    3000
 }
 
 fn default_confirm_before_kill() -> bool {
@@ -41,6 +232,18 @@ fn default_confirm_before_kill() -> bool {
 
 fn default_profile_poll_interval_ms() -> u64 {
     5000
+}
+
+fn default_theme_preset() -> String {
+    "slate".to_string()
+}
+
+fn default_font_scale() -> u16 {
+    100
+}
+
+fn default_chart_history_points() -> u16 {
+    60
 }
 
 fn default_schema_version() -> u32 {
@@ -58,6 +261,42 @@ pub struct AppSettings {
     pub confirm_before_kill: bool,
     #[serde(default = "default_profile_poll_interval_ms")]
     pub profile_poll_interval_ms: u64,
+    #[serde(default = "default_theme_preset")]
+    pub theme_preset: String,
+    #[serde(default)]
+    pub custom_colors: CustomColors,
+    #[serde(default)]
+    pub ui_density: UiDensity,
+    #[serde(default = "default_font_scale")]
+    pub font_scale: u16,
+    #[serde(default)]
+    pub corner_radius: CornerRadiusStyle,
+    #[serde(default)]
+    pub sidebar_mode: SidebarMode,
+    #[serde(default)]
+    pub sidebar_position: SidebarPosition,
+    #[serde(default = "default_true")]
+    pub show_sidebar_gauges: bool,
+    #[serde(default)]
+    pub default_tab: StartupTab,
+    #[serde(default)]
+    pub chart_style: ChartStyle,
+    #[serde(default = "default_true")]
+    pub show_chart_grid: bool,
+    #[serde(default = "default_chart_history_points")]
+    pub chart_history_points: u16,
+    #[serde(default)]
+    pub overview_columns: OverviewColumns,
+    #[serde(default)]
+    pub overview_widgets: OverviewWidgets,
+    #[serde(default)]
+    pub process_columns: ProcessColumnVisibility,
+    #[serde(default)]
+    pub unit_system: UnitSystem,
+    #[serde(default = "default_true")]
+    pub use_24_hour_time: bool,
+    #[serde(default = "default_ports_refresh_interval_ms")]
+    pub ports_refresh_interval_ms: u64,
 }
 
 impl Default for AppSettings {
@@ -68,6 +307,24 @@ impl Default for AppSettings {
             default_process_view: ProcessViewMode::default(),
             confirm_before_kill: default_confirm_before_kill(),
             profile_poll_interval_ms: default_profile_poll_interval_ms(),
+            theme_preset: default_theme_preset(),
+            custom_colors: CustomColors::default(),
+            ui_density: UiDensity::default(),
+            font_scale: default_font_scale(),
+            corner_radius: CornerRadiusStyle::default(),
+            sidebar_mode: SidebarMode::default(),
+            sidebar_position: SidebarPosition::default(),
+            show_sidebar_gauges: true,
+            default_tab: StartupTab::default(),
+            chart_style: ChartStyle::default(),
+            show_chart_grid: true,
+            chart_history_points: default_chart_history_points(),
+            overview_columns: OverviewColumns::default(),
+            overview_widgets: OverviewWidgets::default(),
+            process_columns: ProcessColumnVisibility::default(),
+            unit_system: UnitSystem::default(),
+            use_24_hour_time: true,
+            ports_refresh_interval_ms: default_ports_refresh_interval_ms(),
         }
     }
 }

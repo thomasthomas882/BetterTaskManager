@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { CheckCircle2, AlertCircle, X } from "lucide-react";
 import type { ActiveTab } from "./types/models";
 import { useSettings } from "./hooks/useSettings";
@@ -23,9 +23,11 @@ export function App() {
   const {
     config,
     settings,
+    loaded,
     refreshConfig,
     saveSettings,
     patchSettings,
+    resetAppearance,
     restoreDefaults,
   } = useSettings();
   const {
@@ -37,11 +39,20 @@ export function App() {
     error,
     togglePause,
     refreshNow,
-  } = useTelemetry(settings.refreshIntervalMs);
+  } = useTelemetry(settings.refreshIntervalMs, settings.chartHistoryPoints);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>("overview");
+  const appliedStartupTabRef = useRef(false);
   const [selectedPid, setSelectedPid] = useState<number | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
+
+  // Apply configured startup tab once after persisted settings finish loading.
+  useEffect(() => {
+    if (loaded && !appliedStartupTabRef.current) {
+      appliedStartupTabRef.current = true;
+      setActiveTab(settings.defaultTab);
+    }
+  }, [loaded, settings.defaultTab]);
 
   const notify = useCallback(
     (kind: "success" | "error", title: string, detail?: string) => {
@@ -85,12 +96,25 @@ export function App() {
     void patchSettings({ theme: next });
   };
 
+  const handleToggleSidebarMode = () => {
+    const next = settings.sidebarMode === "compact" ? "expanded" : "compact";
+    void patchSettings({ sidebarMode: next });
+  };
+
   return (
-    <div className="h-screen w-screen flex overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
+    <div
+      className={`h-screen w-screen flex overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)] ${
+        settings.sidebarPosition === "right" ? "flex-row-reverse" : "flex-row"
+      }`}
+    >
       <Sidebar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         system={snapshot?.system ?? null}
+        sidebarMode={settings.sidebarMode}
+        sidebarPosition={settings.sidebarPosition}
+        showGauges={settings.showSidebarGauges}
+        onToggleSidebarMode={handleToggleSidebarMode}
       />
 
       <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
@@ -121,6 +145,10 @@ export function App() {
               processes={snapshot?.processes ?? []}
               history={history}
               loading={loading}
+              chartStyle={settings.chartStyle}
+              showChartGrid={settings.showChartGrid}
+              overviewColumns={settings.overviewColumns}
+              overviewWidgets={settings.overviewWidgets}
               onInspectProcess={handleInspectFromOverview}
             />
           )}
@@ -131,6 +159,8 @@ export function App() {
               hostInfo={hostInfo}
               defaultViewMode={settings.defaultProcessView}
               confirmBeforeKill={settings.confirmBeforeKill}
+              uiDensity={settings.uiDensity}
+              visibleColumns={settings.processColumns}
               selectedPid={selectedPid}
               onSelectPid={setSelectedPid}
               onNotify={notify}
@@ -144,6 +174,8 @@ export function App() {
               hostInfo={hostInfo}
               paused={paused}
               confirmBeforeKill={settings.confirmBeforeKill}
+              uiDensity={settings.uiDensity}
+              refreshIntervalMs={settings.portsRefreshIntervalMs}
               onInspectProcess={handleInspectFromOverview}
               onNotify={notify}
               onRefreshTelemetry={() => void refreshNow()}
@@ -174,6 +206,8 @@ export function App() {
               config={config}
               hostInfo={hostInfo}
               onSaveSettings={saveSettings}
+              onPatchSettings={patchSettings}
+              onResetAppearance={resetAppearance}
               onResetDefaults={restoreDefaults}
               onNotify={notify}
             />
@@ -183,7 +217,11 @@ export function App() {
 
       {/* Toast stack */}
       {toasts.length > 0 && (
-        <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm">
+        <div
+          className={`fixed bottom-4 z-50 flex flex-col gap-2 max-w-sm ${
+            settings.sidebarPosition === "right" ? "left-4" : "right-4"
+          }`}
+        >
           {toasts.map((toast) => (
             <div
               key={toast.id}

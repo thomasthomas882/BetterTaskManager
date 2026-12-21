@@ -1,4 +1,5 @@
 import { useId, useState } from "react";
+import type { ChartStyle } from "../types/models";
 import { formatTimeShort } from "../lib/format";
 
 export interface SparklineSeries {
@@ -12,6 +13,8 @@ interface SparklineChartProps {
   timestamps: number[];
   height?: number;
   fixedMax?: number;
+  styleVariant?: ChartStyle;
+  showGrid?: boolean;
   formatValue: (val: number) => string;
 }
 
@@ -20,6 +23,8 @@ export function SparklineChart({
   timestamps,
   height = 104,
   fixedMax,
+  styleVariant = "area",
+  showGrid = true,
   formatValue,
 }: SparklineChartProps) {
   const uid = useId().replace(/:/g, "");
@@ -62,6 +67,19 @@ export function SparklineChart({
       const y = yForValue(values[0]);
       return `M 0 ${y.toFixed(1)} L ${width} ${y.toFixed(1)}`;
     }
+    if (styleVariant === "step") {
+      const parts: string[] = [];
+      let prevY = yForValue(values[0]);
+      parts.push(`M ${xForIndex(0, values.length).toFixed(1)} ${prevY.toFixed(1)}`);
+      for (let i = 1; i < values.length; i++) {
+        const x = xForIndex(i, values.length);
+        const y = yForValue(values[i]);
+        parts.push(`L ${x.toFixed(1)} ${prevY.toFixed(1)}`);
+        parts.push(`L ${x.toFixed(1)} ${y.toFixed(1)}`);
+        prevY = y;
+      }
+      return parts.join(" ");
+    }
     return values
       .map((val, idx) => {
         const x = xForIndex(idx, values.length);
@@ -75,9 +93,6 @@ export function SparklineChart({
     if (values.length === 0) return "";
     const line = buildLinePath(values);
     const baseline = height - padBottom;
-    if (values.length === 1) {
-      return `${line} L ${width} ${baseline} L 0 ${baseline} Z`;
-    }
     return `${line} L ${width} ${baseline} L 0 ${baseline} Z`;
   };
 
@@ -120,32 +135,33 @@ export function SparklineChart({
           ))}
         </defs>
 
-        {/* Horizontal reference lines */}
-        {[0.25, 0.5, 0.75].map((pct) => {
-          const y = padTop + plotHeight * pct;
-          return (
-            <line
-              key={pct}
-              x1={0}
-              y1={y}
-              x2={width}
-              y2={y}
-              stroke="var(--border-subtle)"
-              strokeDasharray="3 3"
-              strokeWidth={1}
-            />
-          );
-        })}
+        {showGrid &&
+          [0.25, 0.5, 0.75].map((pct) => {
+            const y = padTop + plotHeight * pct;
+            return (
+              <line
+                key={pct}
+                x1={0}
+                y1={y}
+                x2={width}
+                y2={y}
+                stroke="var(--border-subtle)"
+                strokeDasharray="3 3"
+                strokeWidth={1}
+              />
+            );
+          })}
 
-        {/* Area & strokes */}
         {series.map((s, idx) => {
           if (s.values.length === 0) return null;
           return (
             <g key={s.label}>
-              <path
-                d={buildAreaPath(s.values)}
-                fill={`url(#grad-${uid}-${idx})`}
-              />
+              {styleVariant === "area" && (
+                <path
+                  d={buildAreaPath(s.values)}
+                  fill={`url(#grad-${uid}-${idx})`}
+                />
+              )}
               <path
                 d={buildLinePath(s.values)}
                 fill="none"
@@ -159,7 +175,6 @@ export function SparklineChart({
           );
         })}
 
-        {/* Hover guide line */}
         {activeIdx !== null && (
           <line
             x1={xForIndex(activeIdx, primaryLen)}
@@ -201,9 +216,7 @@ export function SparklineChart({
                 />
                 <span className="text-[var(--text-secondary)]">{s.label}:</span>
                 <span className="font-mono-num font-medium text-[var(--text-primary)]">
-                  {s.values[activeIdx] !== undefined
-                    ? formatValue(s.values[activeIdx])
-                    : "—"}
+                  {formatValue(s.values[activeIdx] ?? 0)}
                 </span>
               </div>
             ))}

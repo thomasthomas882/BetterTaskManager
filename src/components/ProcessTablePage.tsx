@@ -21,11 +21,13 @@ import {
 } from "lucide-react";
 import type {
   HostInfo,
+  ProcessColumnVisibility,
   ProcessDetails,
   ProcessPriority,
   ProcessSummary,
   ProcessViewMode,
   StructuredAppError,
+  UiDensity,
 } from "../types/models";
 import {
   defaultAllCoresMask,
@@ -58,6 +60,7 @@ type SortKey =
   | "memory"
   | "disk"
   | "gpu"
+  | "user"
   | "priority";
 type SortDir = "asc" | "desc";
 type QuickFilter = "all" | "active_cpu" | "high_mem";
@@ -75,13 +78,14 @@ interface ProcessTablePageProps {
   hostInfo: HostInfo | null;
   defaultViewMode: ProcessViewMode;
   confirmBeforeKill: boolean;
+  uiDensity: UiDensity;
+  visibleColumns: ProcessColumnVisibility;
   selectedPid: number | null;
   onSelectPid: (pid: number | null) => void;
   onNotify: (kind: "success" | "error", title: string, detail?: string) => void;
   onRefreshNow: () => void;
 }
 
-const ROW_HEIGHT = 36;
 const OVERSCAN = 8;
 
 const PRIORITY_RANK: Record<ProcessPriority, number> = {
@@ -125,6 +129,11 @@ function compareProcesses(
     case "gpu":
       cmp = (a.gpuPercent ?? -1) - (b.gpuPercent ?? -1);
       break;
+    case "user":
+      cmp = (a.user ?? "").localeCompare(b.user ?? "", undefined, {
+        sensitivity: "base",
+      });
+      break;
     case "priority": {
       const ra = a.priority ? PRIORITY_RANK[a.priority] : -1;
       const rb = b.priority ? PRIORITY_RANK[b.priority] : -1;
@@ -149,11 +158,15 @@ export function ProcessTablePage({
   hostInfo,
   defaultViewMode,
   confirmBeforeKill,
+  uiDensity,
+  visibleColumns,
   selectedPid,
   onSelectPid,
   onNotify,
   onRefreshNow,
 }: ProcessTablePageProps) {
+  const rowHeight =
+    uiDensity === "compact" ? 30 : uiDensity === "spacious" ? 42 : 36;
   const [search, setSearch] = useState("");
   const [viewMode, setViewMode] = useState<ProcessViewMode>(defaultViewMode);
   const [quickFilter, setQuickFilter] = useState<QuickFilter>("all");
@@ -440,7 +453,7 @@ export function ProcessTablePage({
       setSortDir((d) => (d === "asc" ? "desc" : "asc"));
     } else {
       setSortKey(key);
-      setSortDir(key === "name" || key === "status" ? "asc" : "desc");
+      setSortDir(key === "name" || key === "status" || key === "user" ? "asc" : "desc");
     }
   };
 
@@ -600,8 +613,8 @@ export function ProcessTablePage({
   const ensureRowVisible = (idx: number) => {
     const el = scrollContainerRef.current;
     if (!el) return;
-    const top = idx * ROW_HEIGHT;
-    const bottom = top + ROW_HEIGHT;
+    const top = idx * rowHeight;
+    const bottom = top + rowHeight;
     if (top < el.scrollTop) {
       el.scrollTop = top;
     } else if (bottom > el.scrollTop + el.clientHeight) {
@@ -610,30 +623,51 @@ export function ProcessTablePage({
   };
 
   // Virtual window slice
-  const startIdx = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
-  const visibleCount = Math.ceil(viewportHeight / ROW_HEIGHT) + OVERSCAN * 2;
+  const startIdx = Math.max(0, Math.floor(scrollTop / rowHeight) - OVERSCAN);
+  const visibleCount = Math.ceil(viewportHeight / rowHeight) + OVERSCAN * 2;
   const endIdx = Math.min(rows.length, startIdx + visibleCount);
   const visibleRows = rows.slice(startIdx, endIdx);
-  const paddingTop = startIdx * ROW_HEIGHT;
-  const totalHeight = rows.length * ROW_HEIGHT;
+  const paddingTop = startIdx * rowHeight;
+  const totalHeight = rows.length * rowHeight;
 
   const renderSortIcon = (key: SortKey) => {
     if (sortKey !== key) return null;
     return sortDir === "asc" ? (
-      <ArrowUp className="w-3 h-3 text-sky-400 inline ml-1" />
+      <ArrowUp className="w-3 h-3 text-accent inline ml-1" />
     ) : (
-      <ArrowDown className="w-3 h-3 text-sky-400 inline ml-1" />
+      <ArrowDown className="w-3 h-3 text-accent inline ml-1" />
     );
   };
 
   const isInspectorOpen = selectedPid !== null;
-  const gridTemplate = isInspectorOpen
-    ? showGpuCol
-      ? "minmax(135px, 1.6fr) 54px 70px 60px 72px 84px 52px 88px 54px"
-      : "minmax(150px, 1.8fr) 56px 74px 62px 76px 88px 94px 56px"
-    : showGpuCol
-      ? "minmax(220px, 1.8fr) 74px 92px 80px 96px 116px 76px 110px 72px"
-      : "minmax(240px, 1.9fr) 74px 92px 80px 98px 120px 114px 72px";
+  const showStatusCol = visibleColumns.status;
+  const showDiskCol = visibleColumns.disk;
+  const showGpuColumn = visibleColumns.gpu && showGpuCol;
+  const showUserCol = visibleColumns.user;
+  const showPriorityCol = visibleColumns.priority;
+
+  const gridTemplate = useMemo(() => {
+    const cols: string[] = [
+      isInspectorOpen ? "minmax(110px, 1.5fr)" : "minmax(150px, 1.8fr)",
+      isInspectorOpen ? "48px" : "58px",
+    ];
+    if (showStatusCol) cols.push(isInspectorOpen ? "66px" : "80px");
+    cols.push(isInspectorOpen ? "52px" : "64px"); // CPU
+    cols.push(isInspectorOpen ? "68px" : "82px"); // Memory
+    if (showDiskCol) cols.push(isInspectorOpen ? "74px" : "92px");
+    if (showGpuColumn) cols.push(isInspectorOpen ? "46px" : "56px");
+    if (showUserCol) cols.push(isInspectorOpen ? "minmax(70px, 0.8fr)" : "minmax(84px, 0.9fr)");
+    if (showPriorityCol) cols.push(isInspectorOpen ? "78px" : "96px");
+    cols.push(isInspectorOpen ? "52px" : "62px"); // Actions
+    return cols.join(" ");
+  }, [
+    isInspectorOpen,
+    showStatusCol,
+    showDiskCol,
+    showGpuColumn,
+    showUserCol,
+    showPriorityCol,
+  ]);
 
   const activeDetails = details && details.summary.pid === selectedPid ? details : null;
   const inspectSummary = selectedSummary ?? activeDetails?.summary ?? null;
@@ -641,7 +675,10 @@ export function ProcessTablePage({
   return (
     <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
       {/* Main Table Pane */}
-      <div className="flex-1 min-w-0 min-h-0 flex flex-col p-4 gap-3 overflow-hidden">
+      <div
+        className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"
+        style={{ padding: "var(--page-padding)", gap: "var(--grid-gap)" }}
+      >
         {/* Toolbar */}
         <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[200px]">
@@ -660,7 +697,7 @@ export function ProcessTablePage({
                 }}
                 placeholder="Filter name, PID, or path ( / )"
                 aria-label="Filter processes"
-                className="w-full h-8 pl-8 pr-7 rounded-md text-xs bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-sky-500"
+                className="w-full h-8 pl-8 pr-7 rounded-md text-xs bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus-accent"
               />
               {search && (
                 <button
@@ -781,13 +818,15 @@ export function ProcessTablePage({
             >
               PID{renderSortIcon("pid")}
             </button>
-            <button
-              type="button"
-              onClick={() => handleSort("status")}
-              className="text-left hover:text-[var(--text-primary)] cursor-pointer pl-1"
-            >
-              Status{renderSortIcon("status")}
-            </button>
+            {showStatusCol && (
+              <button
+                type="button"
+                onClick={() => handleSort("status")}
+                className="text-left hover:text-[var(--text-primary)] cursor-pointer pl-1 truncate"
+              >
+                Status{renderSortIcon("status")}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => handleSort("cpu")}
@@ -802,14 +841,16 @@ export function ProcessTablePage({
             >
               Memory{renderSortIcon("memory")}
             </button>
-            <button
-              type="button"
-              onClick={() => handleSort("disk")}
-              className="text-right hover:text-[var(--text-primary)] cursor-pointer pr-2"
-            >
-              Disk I/O{renderSortIcon("disk")}
-            </button>
-            {showGpuCol && (
+            {showDiskCol && (
+              <button
+                type="button"
+                onClick={() => handleSort("disk")}
+                className="text-right hover:text-[var(--text-primary)] cursor-pointer pr-2 truncate"
+              >
+                Disk I/O{renderSortIcon("disk")}
+              </button>
+            )}
+            {showGpuColumn && (
               <button
                 type="button"
                 onClick={() => handleSort("gpu")}
@@ -818,13 +859,24 @@ export function ProcessTablePage({
                 GPU{renderSortIcon("gpu")}
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => handleSort("priority")}
-              className="text-left hover:text-[var(--text-primary)] cursor-pointer pl-1"
-            >
-              Priority{renderSortIcon("priority")}
-            </button>
+            {showUserCol && (
+              <button
+                type="button"
+                onClick={() => handleSort("user")}
+                className="text-left hover:text-[var(--text-primary)] cursor-pointer pl-1 truncate"
+              >
+                User{renderSortIcon("user")}
+              </button>
+            )}
+            {showPriorityCol && (
+              <button
+                type="button"
+                onClick={() => handleSort("priority")}
+                className="text-left hover:text-[var(--text-primary)] cursor-pointer pl-1 truncate"
+              >
+                Priority{renderSortIcon("priority")}
+              </button>
+            )}
             <div className="text-right pr-1">Actions</div>
           </div>
 
@@ -861,7 +913,7 @@ export function ProcessTablePage({
                         key={p.pid}
                         onClick={() => onSelectPid(p.pid)}
                         style={{
-                          height: ROW_HEIGHT,
+                          height: rowHeight,
                           gridTemplateColumns: gridTemplate,
                         }}
                         className={`grid items-center px-3 text-xs border-b border-[var(--border-subtle)] cursor-pointer transition-colors group ${
@@ -909,7 +961,7 @@ export function ProcessTablePage({
                           </span>
 
                           {isSelf && (
-                            <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-500 shrink-0">
+                            <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded badge-accent shrink-0">
                               Self
                             </span>
                           )}
@@ -931,15 +983,17 @@ export function ProcessTablePage({
                         </div>
 
                         {/* Status */}
-                        <div className="pl-1">
-                          <span
-                            className={`inline-block text-[10px] font-medium px-1.5 py-0.5 rounded border ${statusBadgeClass(
-                              p.status
-                            )}`}
-                          >
-                            {p.status}
-                          </span>
-                        </div>
+                        {showStatusCol && (
+                          <div className="pl-1 min-w-0">
+                            <span
+                              className={`inline-block text-[10px] font-medium px-1.5 py-0.5 rounded border truncate max-w-full ${statusBadgeClass(
+                                p.status
+                              )}`}
+                            >
+                              {p.status}
+                            </span>
+                          </div>
+                        )}
 
                         {/* CPU */}
                         <div
@@ -947,9 +1001,14 @@ export function ProcessTablePage({
                             p.cpuPercent >= 25
                               ? "text-amber-500 font-semibold"
                               : p.cpuPercent >= 5
-                                ? "text-sky-500"
+                                ? "font-medium"
                                 : "text-[var(--text-secondary)]"
                           }`}
+                          style={
+                            p.cpuPercent >= 5 && p.cpuPercent < 25
+                              ? { color: "var(--accent-cpu)" }
+                              : undefined
+                          }
                         >
                           {formatPercent(p.cpuPercent)}
                         </div>
@@ -960,12 +1019,14 @@ export function ProcessTablePage({
                         </div>
 
                         {/* Disk I/O */}
-                        <div className="text-right font-mono-num text-[var(--text-secondary)] pr-2">
-                          {diskTotal > 0 ? formatRate(diskTotal) : "0 B/s"}
-                        </div>
+                        {showDiskCol && (
+                          <div className="text-right font-mono-num text-[var(--text-secondary)] pr-2">
+                            {diskTotal > 0 ? formatRate(diskTotal) : "0 B/s"}
+                          </div>
+                        )}
 
                         {/* Optional GPU */}
-                        {showGpuCol && (
+                        {showGpuColumn && (
                           <div className="text-right font-mono-num text-[var(--text-secondary)] pr-2">
                             {p.gpuPercent !== null
                               ? formatPercent(p.gpuPercent)
@@ -973,16 +1034,28 @@ export function ProcessTablePage({
                           </div>
                         )}
 
-                        {/* Priority */}
-                        <div className="pl-1 min-w-0">
-                          <span
-                            className={`inline-block text-[10px] font-medium px-1.5 py-0.5 rounded border truncate max-w-full ${priorityBadgeClass(
-                              p.priority
-                            )}`}
+                        {/* Optional User */}
+                        {showUserCol && (
+                          <div
+                            className="text-left text-[var(--text-secondary)] pl-1 truncate"
+                            title={p.user ?? undefined}
                           >
-                            {priorityLabel(p.priority)}
-                          </span>
-                        </div>
+                            {p.user ?? "—"}
+                          </div>
+                        )}
+
+                        {/* Priority */}
+                        {showPriorityCol && (
+                          <div className="pl-1 min-w-0">
+                            <span
+                              className={`inline-block text-[10px] font-medium px-1.5 py-0.5 rounded border truncate max-w-full ${priorityBadgeClass(
+                                p.priority
+                              )}`}
+                            >
+                              {priorityLabel(p.priority)}
+                            </span>
+                          </div>
+                        )}
 
                         {/* Row Quick Actions */}
                         <div className="flex items-center justify-end gap-1">
@@ -1048,7 +1121,7 @@ export function ProcessTablePage({
                         <button
                           type="button"
                           onClick={() => onSelectPid(inspectSummary.parentPid!)}
-                          className="text-sky-500 hover:underline cursor-pointer"
+                          className="text-accent hover:underline cursor-pointer"
                         >
                           {inspectSummary.parentPid} (
                           {processByPid.get(inspectSummary.parentPid)?.name})
@@ -1100,7 +1173,10 @@ export function ProcessTablePage({
                   <div className="text-[10px] uppercase text-[var(--text-muted)]">
                     CPU Usage
                   </div>
-                  <div className="font-mono-num text-sm font-semibold text-sky-500 mt-0.5">
+                  <div
+                    className="font-mono-num text-sm font-semibold mt-0.5"
+                    style={{ color: "var(--accent-cpu)" }}
+                  >
                     {formatPercent(inspectSummary.cpuPercent)}
                   </div>
                 </div>
@@ -1108,7 +1184,10 @@ export function ProcessTablePage({
                   <div className="text-[10px] uppercase text-[var(--text-muted)]">
                     Memory (RSS)
                   </div>
-                  <div className="font-mono-num text-sm font-semibold text-emerald-500 mt-0.5">
+                  <div
+                    className="font-mono-num text-sm font-semibold mt-0.5"
+                    style={{ color: "var(--accent-mem)" }}
+                  >
                     {formatBytes(inspectSummary.memoryBytes)}
                   </div>
                 </div>
@@ -1172,7 +1251,7 @@ export function ProcessTablePage({
                           setPendingPriority(e.target.value as ProcessPriority)
                         }
                         disabled={actionBusy}
-                        className="flex-1 h-8 px-2 rounded text-xs bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus:outline-none focus:border-sky-500"
+                        className="flex-1 h-8 px-2 rounded text-xs bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus-accent"
                       >
                         {SETTABLE_PRIORITIES.map((prio) => (
                           <option key={prio} value={prio}>
@@ -1186,7 +1265,7 @@ export function ProcessTablePage({
                         disabled={
                           actionBusy || pendingPriority === inspectSummary.priority
                         }
-                        className="h-8 px-3 rounded text-xs font-medium bg-sky-600 hover:bg-sky-500 disabled:opacity-45 text-white cursor-pointer"
+                        className="h-8 px-3 rounded text-xs font-medium btn-primary disabled:opacity-45 cursor-pointer"
                       >
                         Apply
                       </button>
@@ -1230,7 +1309,7 @@ export function ProcessTablePage({
                 <div className="p-2.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex flex-col gap-2">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)]">
-                      <Cpu className="w-3.5 h-3.5 text-sky-400" />
+                      <Cpu className="w-3.5 h-3.5 text-accent" />
                       <span>CPU Core Affinity Mask</span>
                     </div>
                     {hostInfo?.capabilities.canSetAffinity &&
@@ -1246,7 +1325,7 @@ export function ProcessTablePage({
                             }
                             setEditingAffinity((v) => !v);
                           }}
-                          className="text-[11px] text-sky-400 hover:underline cursor-pointer"
+                          className="text-[11px] text-accent hover:underline cursor-pointer"
                         >
                           {editingAffinity ? "Cancel" : "Edit"}
                         </button>
@@ -1272,7 +1351,7 @@ export function ProcessTablePage({
                         type="button"
                         disabled={actionBusy}
                         onClick={() => void handleApplyAffinity()}
-                        className="h-7 px-3 rounded text-xs font-medium bg-sky-600 hover:bg-sky-500 text-white disabled:opacity-50 self-end cursor-pointer"
+                        className="h-7 px-3 rounded text-xs font-medium btn-primary disabled:opacity-50 self-end cursor-pointer"
                       >
                         {actionBusy ? "Applying..." : "Apply Affinity"}
                       </button>
@@ -1296,7 +1375,7 @@ export function ProcessTablePage({
                         onClick={() =>
                           handleCopyPath(activeDetails.summary.exePath!)
                         }
-                        className="inline-flex items-center gap-1 text-sky-400 hover:underline cursor-pointer"
+                        className="inline-flex items-center gap-1 text-accent hover:underline cursor-pointer"
                       >
                         {copiedPath ? (
                           <>
@@ -1373,7 +1452,7 @@ export function ProcessTablePage({
                             key={cpid}
                             type="button"
                             onClick={() => onSelectPid(cpid)}
-                            className="px-2 py-1 rounded text-[11px] font-mono-num bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-sky-400 hover:border-sky-500/40 cursor-pointer"
+                            className="px-2 py-1 rounded text-[11px] font-mono-num bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-accent hover:border-[var(--accent-primary-border)] cursor-pointer"
                           >
                             {cpid} {child ? `(${child.name})` : ""}
                           </button>

@@ -332,7 +332,7 @@ export function ProfilesPage({
             type="button"
             disabled={runningNow}
             onClick={() => void handleRunNow()}
-            className="h-8 px-3.5 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 bg-[var(--bg-elevated)] border border-sky-500/40 text-sky-400 hover:bg-sky-500/15 disabled:opacity-50 cursor-pointer"
+            className="h-8 px-3.5 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 bg-[var(--bg-elevated)] border border-[var(--accent-primary-border)] text-accent hover:bg-[var(--accent-primary-soft)] disabled:opacity-50 cursor-pointer"
           >
             <Zap className="w-3.5 h-3.5" />
             <span>{runningNow ? "Running..." : "Run Now"}</span>
@@ -341,7 +341,7 @@ export function ProfilesPage({
           <button
             type="button"
             onClick={() => openEditor()}
-            className="h-8 px-3.5 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 bg-sky-600 hover:bg-sky-500 text-white cursor-pointer"
+            className="h-8 px-3.5 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 btn-primary cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>New Profile</span>
@@ -448,7 +448,7 @@ export function ProfilesPage({
                           checked={prof.enabled}
                           onChange={() => void handleToggleRule(prof)}
                           aria-label={`Enable profile ${prof.name}`}
-                          className="w-4 h-4 accent-sky-500 cursor-pointer shrink-0"
+                          className="w-4 h-4 cursor-pointer shrink-0"
                         />
                         <div className="min-w-0">
                           <div className="text-sm font-semibold text-[var(--text-primary)] truncate">
@@ -638,7 +638,7 @@ export function ProfilesPage({
                     setEditing({ ...editing, name: e.target.value })
                   }
                   placeholder="e.g. Game Boost / Compiler Throttle"
-                  className="h-9 px-3 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus:outline-none focus:border-sky-500"
+                  className="h-9 px-3 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus-accent"
                 />
               </label>
 
@@ -655,7 +655,7 @@ export function ProfilesPage({
                       setEditing({ ...editing, pattern: e.target.value })
                     }
                     placeholder="e.g. node.exe or ^(chrome|msedge)\.exe$"
-                    className="h-9 px-3 rounded font-mono-num bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus:outline-none focus:border-sky-500"
+                    className="h-9 px-3 rounded font-mono-num bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus-accent"
                   />
                 </label>
 
@@ -687,7 +687,7 @@ export function ProfilesPage({
                   onChange={(e) =>
                     setEditing({ ...editing, caseSensitive: e.target.checked })
                   }
-                  className="w-4 h-4 accent-sky-500"
+                  className="w-4 h-4"
                 />
                 <span className="text-[var(--text-primary)]">
                   Case-sensitive pattern matching
@@ -700,7 +700,7 @@ export function ProfilesPage({
                   <span className="font-medium text-[var(--text-secondary)]">
                     Live Match Preview
                   </span>
-                  <span className="font-mono-num text-sky-400">
+                  <span className="font-mono-num text-accent">
                     {liveFormMatches.items.length} running match(es)
                   </span>
                 </div>
@@ -758,7 +758,7 @@ export function ProfilesPage({
               <div className="p-3 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex flex-col gap-2.5">
                 <label className="flex items-center justify-between gap-2 cursor-pointer">
                   <span className="font-medium text-[var(--text-primary)] flex items-center gap-1.5">
-                    <Cpu className="w-3.5 h-3.5 text-sky-400" />
+                    <Cpu className="w-3.5 h-3.5 text-accent" />
                     <span>Enforce CPU Core Affinity Mask</span>
                   </span>
                   <input
@@ -775,7 +775,7 @@ export function ProfilesPage({
                         });
                       }
                     }}
-                    className="w-4 h-4 accent-sky-500"
+                    className="w-4 h-4"
                   />
                 </label>
 
@@ -807,7 +807,7 @@ export function ProfilesPage({
                     setEditing({ ...editing, notes: e.target.value })
                   }
                   placeholder="Optional description or reason"
-                  className="h-9 px-3 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus:outline-none focus:border-sky-500"
+                  className="h-9 px-3 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus-accent"
                 />
               </label>
             </div>
@@ -823,7 +823,7 @@ export function ProfilesPage({
               <button
                 type="submit"
                 disabled={saving || !!liveFormMatches.regexError}
-                className="h-8 px-4 rounded text-xs font-semibold bg-sky-600 hover:bg-sky-500 text-white disabled:opacity-45 cursor-pointer"
+                className="h-8 px-4 rounded text-xs font-semibold btn-primary disabled:opacity-45 cursor-pointer"
               >
                 {saving ? "Saving..." : "Save Profile"}
               </button>
