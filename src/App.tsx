@@ -1,23 +1,42 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CheckCircle2, AlertCircle, X } from "lucide-react";
-import type { ActiveTab } from "./types/models";
+import { AlertCircle, AlertTriangle, CheckCircle2, X } from "lucide-react";
+import { listen } from "@tauri-apps/api/event";
+import type { ActiveTab, AlertEngineStatus, AlertEvent } from "./types/models";
 import { useSettings } from "./hooks/useSettings";
 import { useTelemetry } from "./hooks/useTelemetry";
+import {
+  getAlertStatus,
+  getMiniHudVisible,
+  isTauriRuntime,
+  setHudAlwaysOnTop,
+  toggleMiniHud,
+} from "./lib/tauri";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
 import { OverviewPage } from "./components/OverviewPage";
 import { ProcessTablePage } from "./components/ProcessTablePage";
 import { PortsPage } from "./components/PortsPage";
+import { StartupAppsPage } from "./components/StartupAppsPage";
+import { ServicesPage } from "./components/ServicesPage";
+import { AlertsPage } from "./components/AlertsPage";
 import { DiskAnalyzerPage } from "./components/DiskAnalyzerPage";
 import { ProfilesPage } from "./components/ProfilesPage";
 import { SettingsPage } from "./components/SettingsPage";
+import { MiniHudOverlay } from "./components/MiniHudOverlay";
 
 interface Toast {
   id: number;
-  kind: "success" | "error";
+  kind: "success" | "error" | "warning";
   title: string;
   detail?: string;
 }
+
+const EMPTY_ALERT_STATUS: AlertEngineStatus = {
+  enabled: true,
+  activeBreaches: [],
+  recentEvents: [],
+  unacknowledgedCount: 0,
+};
 
 export function App() {
   const {
@@ -45,6 +64,8 @@ export function App() {
   const appliedStartupTabRef = useRef(false);
   const [selectedPid, setSelectedPid] = useState<number | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const [alertStatus, setAlertStatus] = useState<AlertEngineStatus>(EMPTY_ALERT_STATUS);
+  const [miniHudVisible, setMiniHudVisible] = useState(false);
 
   // Apply configured startup tab once after persisted settings finish loading.
   useEffect(() => {
@@ -55,7 +76,7 @@ export function App() {
   }, [loaded, settings.defaultTab]);
 
   const notify = useCallback(
-    (kind: "success" | "error", title: string, detail?: string) => {
+    (kind: "success" | "error" | "warning", title: string, detail?: string) => {
       const id = Date.now() + Math.floor(Math.random() * 1000);
       setToasts((prev) => [...prev.slice(-3), { id, kind, title, detail }]);
       window.setTimeout(() => {
@@ -63,6 +84,101 @@ export function App() {
       }, 5000);
     },
     []
+  );
+
+  const refreshAlertStatus = useCallback(async () => {
+    try {
+      const st = await getAlertStatus();
+      setAlertStatus(st);
+    } catch {
+      // ignore transient IPC error
+    }
+  }, []);
+
+  // Poll alert engine status whenever telemetry updates
+  useEffect(() => {
+    void refreshAlertStatus();
+  }, [snapshot?.system.timestampMs, refreshAlertStatus]);
+
+  // Listen for live alert events (Tauri backend event + browser preview custom event)
+  useEffect(() => {
+    const handleAlertEvent = (ev: AlertEvent) => {
+      notify(
+        ev.severity === "critical" ? "error" : "warning",
+        `Alert: ${ev.ruleName}`,
+        ev.message
+      );
+      void refreshAlertStatus();
+    };
+
+    const onBrowserAlert = (e: Event) => {
+      const detail = (e as CustomEvent<AlertEvent>).detail;
+      if (detail) handleAlertEvent(detail);
+    };
+    window.addEventListener("btm-alert-triggered", onBrowserAlert);
+
+    let unlistenAlert: (() => void) | null = null;
+    let unlistenHud: (() => void) | null = null;
+    let active = true;
+    if (isTauriRuntime()) {
+      void listen<AlertEvent>("alert-triggered", (event) => {
+        handleAlertEvent(event.payload);
+      }).then((fn) => {
+        if (active) {
+          unlistenAlert = fn;
+        } else {
+          fn();
+        }
+      });
+      void listen<boolean>("hud-visibility-changed", (event) => {
+        if (active) setMiniHudVisible(event.payload);
+      }).then((fn) => {
+        if (active) {
+          unlistenHud = fn;
+        } else {
+          fn();
+        }
+      });
+    }
+
+    return () => {
+      active = false;
+      window.removeEventListener("btm-alert-triggered", onBrowserAlert);
+      if (unlistenAlert) unlistenAlert();
+      if (unlistenHud) unlistenHud();
+    };
+  }, [notify, refreshAlertStatus]);
+
+  // Sync Mini HUD visibility state on mount (Tauri mode)
+  useEffect(() => {
+    getMiniHudVisible()
+      .then(setMiniHudVisible)
+      .catch(() => {});
+  }, []);
+
+  const handleToggleMiniHud = useCallback(async () => {
+    try {
+      const visible = await toggleMiniHud();
+      setMiniHudVisible(visible);
+    } catch (err) {
+      notify(
+        "error",
+        "Mini HUD Error",
+        err instanceof Error ? err.message : "Could not toggle Mini HUD overlay."
+      );
+    }
+  }, [notify]);
+
+  const handleToggleHudPin = useCallback(
+    async (next: boolean) => {
+      try {
+        await setHudAlwaysOnTop(next);
+        await patchSettings({ hudAlwaysOnTop: next });
+      } catch {
+        // ignore if unsupported in preview
+      }
+    },
+    [patchSettings]
   );
 
   // Global keyboard shortcut: Space pauses/resumes telemetry when not focused in a form control
@@ -86,7 +202,7 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [togglePause]);
 
-  const handleInspectFromOverview = (pid: number) => {
+  const handleInspectFromOtherTab = (pid: number) => {
     setSelectedPid(pid);
     setActiveTab("processes");
   };
@@ -114,6 +230,7 @@ export function App() {
         sidebarMode={settings.sidebarMode}
         sidebarPosition={settings.sidebarPosition}
         showGauges={settings.showSidebarGauges}
+        unacknowledgedAlertCount={alertStatus.unacknowledgedCount}
         onToggleSidebarMode={handleToggleSidebarMode}
       />
 
@@ -125,6 +242,8 @@ export function App() {
           paused={paused}
           refreshIntervalMs={settings.refreshIntervalMs}
           theme={settings.theme}
+          miniHudVisible={miniHudVisible}
+          onToggleMiniHud={() => void handleToggleMiniHud()}
           onTogglePause={togglePause}
           onRefreshNow={() => void refreshNow()}
           onChangeInterval={(ms) => void patchSettings({ refreshIntervalMs: ms })}
@@ -149,7 +268,8 @@ export function App() {
               showChartGrid={settings.showChartGrid}
               overviewColumns={settings.overviewColumns}
               overviewWidgets={settings.overviewWidgets}
-              onInspectProcess={handleInspectFromOverview}
+              activeBreaches={alertStatus.activeBreaches}
+              onInspectProcess={handleInspectFromOtherTab}
             />
           )}
 
@@ -176,9 +296,31 @@ export function App() {
               confirmBeforeKill={settings.confirmBeforeKill}
               uiDensity={settings.uiDensity}
               refreshIntervalMs={settings.portsRefreshIntervalMs}
-              onInspectProcess={handleInspectFromOverview}
+              onInspectProcess={handleInspectFromOtherTab}
               onNotify={notify}
               onRefreshTelemetry={() => void refreshNow()}
+            />
+          )}
+
+          {activeTab === "startup" && (
+            <StartupAppsPage uiDensity={settings.uiDensity} onNotify={notify} />
+          )}
+
+          {activeTab === "services" && (
+            <ServicesPage
+              uiDensity={settings.uiDensity}
+              onInspectProcess={handleInspectFromOtherTab}
+              onNotify={notify}
+            />
+          )}
+
+          {activeTab === "alerts" && (
+            <AlertsPage
+              rules={config.alertRules}
+              status={alertStatus}
+              onRefreshConfig={refreshConfig}
+              onRefreshStatus={refreshAlertStatus}
+              onNotify={notify}
             />
           )}
 
@@ -205,6 +347,8 @@ export function App() {
             <SettingsPage
               config={config}
               hostInfo={hostInfo}
+              miniHudVisible={miniHudVisible}
+              onToggleMiniHud={() => void handleToggleMiniHud()}
               onSaveSettings={saveSettings}
               onPatchSettings={patchSettings}
               onResetAppearance={resetAppearance}
@@ -214,6 +358,19 @@ export function App() {
           )}
         </main>
       </div>
+
+      {/* Browser preview / in-page floating Mini HUD overlay */}
+      {!isTauriRuntime() && miniHudVisible && (
+        <MiniHudOverlay
+          standalone={false}
+          system={snapshot?.system ?? null}
+          activeBreaches={alertStatus.activeBreaches}
+          settings={settings}
+          onToggleAlwaysOnTop={(next) => void handleToggleHudPin(next)}
+          onOpenMain={() => setActiveTab("overview")}
+          onClose={() => void handleToggleMiniHud()}
+        />
+      )}
 
       {/* Toast stack */}
       {toasts.length > 0 && (
@@ -228,11 +385,15 @@ export function App() {
               className={`px-3.5 py-2.5 rounded-md shadow-lg border text-xs flex items-start gap-2.5 ${
                 toast.kind === "success"
                   ? "bg-[var(--bg-elevated)] border-emerald-500/35 text-[var(--text-primary)]"
-                  : "bg-[var(--bg-elevated)] border-rose-500/40 text-[var(--text-primary)]"
+                  : toast.kind === "warning"
+                    ? "bg-[var(--bg-elevated)] border-amber-500/40 text-[var(--text-primary)]"
+                    : "bg-[var(--bg-elevated)] border-rose-500/40 text-[var(--text-primary)]"
               }`}
             >
               {toast.kind === "success" ? (
                 <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+              ) : toast.kind === "warning" ? (
+                <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
               ) : (
                 <AlertCircle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
               )}

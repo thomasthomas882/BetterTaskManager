@@ -1,6 +1,7 @@
 import {
   Moon,
   Pause,
+  PictureInPicture2,
   Play,
   RefreshCw,
   Shield,
@@ -18,6 +19,8 @@ interface TopBarProps {
   paused: boolean;
   refreshIntervalMs: number;
   theme: ThemePreference;
+  miniHudVisible: boolean;
+  onToggleMiniHud: () => void;
   onTogglePause: () => void;
   onRefreshNow: () => void;
   onChangeInterval: (ms: number) => void;
@@ -28,6 +31,9 @@ const TAB_TITLES: Record<ActiveTab, string> = {
   overview: "System Overview",
   processes: "Live Processes",
   ports: "Ports Explorer",
+  startup: "Startup Apps",
+  services: "Windows Services",
+  alerts: "Alerts & Thresholds",
   disk: "Disk Analyzer",
   profiles: "Performance Profiles",
   settings: "Settings & Diagnostics",
@@ -47,6 +53,8 @@ export function TopBar({
   paused,
   refreshIntervalMs,
   theme,
+  miniHudVisible,
+  onToggleMiniHud,
   onTogglePause,
   onRefreshNow,
   onChangeInterval,
@@ -159,6 +167,21 @@ export function TopBar({
           className="h-8 w-8 rounded-md inline-flex items-center justify-center bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
         >
           <RefreshCw className="w-3.5 h-3.5" />
+        </button>
+
+        <button
+          type="button"
+          onClick={onToggleMiniHud}
+          title={miniHudVisible ? "Hide Mini HUD Overlay" : "Show Mini HUD Overlay"}
+          aria-label={miniHudVisible ? "Hide Mini HUD" : "Show Mini HUD"}
+          className={`h-8 px-2.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 border transition-colors cursor-pointer ${
+            miniHudVisible
+              ? "badge-accent border-[var(--accent-primary-border)]"
+              : "bg-[var(--bg-elevated)] text-[var(--text-primary)] border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
+          }`}
+        >
+          <PictureInPicture2 className="w-3.5 h-3.5" />
+          <span className="hidden xl:inline">HUD</span>
         </button>
 
         <button

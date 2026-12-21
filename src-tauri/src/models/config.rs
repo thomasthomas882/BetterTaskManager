@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::{CleanupRule, PerformanceProfile};
+use super::{AlertRule, CleanupRule, PerformanceProfile};
 
 pub const CURRENT_CONFIG_SCHEMA_VERSION: u32 = 1;
 
@@ -134,6 +134,9 @@ pub enum StartupTab {
     Overview,
     Processes,
     Ports,
+    Startup,
+    Services,
+    Alerts,
     Disk,
     Profiles,
 }
@@ -246,6 +249,10 @@ fn default_chart_history_points() -> u16 {
     60
 }
 
+fn default_hud_opacity() -> u8 {
+    94
+}
+
 fn default_schema_version() -> u32 {
     CURRENT_CONFIG_SCHEMA_VERSION
 }
@@ -297,6 +304,20 @@ pub struct AppSettings {
     pub use_24_hour_time: bool,
     #[serde(default = "default_ports_refresh_interval_ms")]
     pub ports_refresh_interval_ms: u64,
+    #[serde(default = "default_true")]
+    pub minimize_to_tray: bool,
+    #[serde(default = "default_true")]
+    pub show_tray_tooltip_metrics: bool,
+    #[serde(default = "default_true")]
+    pub hud_always_on_top: bool,
+    #[serde(default = "default_hud_opacity")]
+    pub hud_opacity: u8,
+    #[serde(default = "default_true")]
+    pub hud_show_gpu: bool,
+    #[serde(default = "default_true")]
+    pub hud_show_net: bool,
+    #[serde(default)]
+    pub hud_show_disk: bool,
 }
 
 impl Default for AppSettings {
@@ -325,6 +346,13 @@ impl Default for AppSettings {
             unit_system: UnitSystem::default(),
             use_24_hour_time: true,
             ports_refresh_interval_ms: default_ports_refresh_interval_ms(),
+            minimize_to_tray: true,
+            show_tray_tooltip_metrics: true,
+            hud_always_on_top: true,
+            hud_opacity: default_hud_opacity(),
+            hud_show_gpu: true,
+            hud_show_net: true,
+            hud_show_disk: false,
         }
     }
 }
@@ -337,6 +365,8 @@ pub struct AppConfig {
     pub settings: AppSettings,
     pub performance_profiles: Vec<PerformanceProfile>,
     pub cleanup_rules: Vec<CleanupRule>,
+    #[serde(default)]
+    pub alert_rules: Vec<AlertRule>,
 }
 
 impl Default for AppConfig {
@@ -346,6 +376,7 @@ impl Default for AppConfig {
             settings: AppSettings::default(),
             performance_profiles: Vec::new(),
             cleanup_rules: Vec::new(),
+            alert_rules: Vec::new(),
         }
     }
 }

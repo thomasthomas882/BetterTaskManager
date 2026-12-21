@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::error::AppError;
 use crate::models::{
-    AppConfig, AppSettings, CleanupRule, MatchMode, PerformanceProfile,
+    AlertRule, AppConfig, AppSettings, CleanupRule, MatchMode, PerformanceProfile,
 };
 
 const QUALIFIER: &str = "com";
@@ -57,6 +57,7 @@ impl ConfigStore {
         settings.ports_refresh_interval_ms = settings.ports_refresh_interval_ms.clamp(1_000, 30_000);
         settings.font_scale = settings.font_scale.clamp(85, 125);
         settings.chart_history_points = settings.chart_history_points.clamp(20, 300);
+        settings.hud_opacity = settings.hud_opacity.clamp(60, 100);
 
         if settings.theme_preset.trim().is_empty() {
             settings.theme_preset = "slate".to_string();
@@ -319,6 +320,112 @@ impl ConfigStore {
         let prev_len = guard.performance_profiles.len();
         guard.performance_profiles.retain(|p| p.id != id);
         let removed = guard.performance_profiles.len() < prev_len;
+        if removed {
+            save_atomic(&self.path, &guard)?;
+        }
+        Ok(removed)
+    }
+
+    // -----------------------------------------------------------------------
+    // Alert Rule CRUD
+    // -----------------------------------------------------------------------
+
+    pub fn get_alert_rules(&self) -> Result<Vec<AlertRule>, AppError> {
+        let guard = self.config.read().map_err(|_| AppError::StorageError {
+            message: "Configuration lock was poisoned.".to_string(),
+        })?;
+        Ok(guard.alert_rules.clone())
+    }
+
+    pub fn get_alert_rule(&self, id: &str) -> Result<AlertRule, AppError> {
+        let guard = self.config.read().map_err(|_| AppError::StorageError {
+            message: "Configuration lock was poisoned.".to_string(),
+        })?;
+        guard
+            .alert_rules
+            .iter()
+            .find(|r| r.id == id)
+            .cloned()
+            .ok_or_else(|| AppError::InvalidInput {
+                message: format!("Alert rule '{id}' was not found."),
+            })
+    }
+
+    pub fn upsert_alert_rule(&self, mut rule: AlertRule) -> Result<AlertRule, AppError> {
+        rule.name = rule.name.trim().to_string();
+        if rule.name.is_empty() {
+            return Err(AppError::InvalidInput {
+                message: "Alert rule name cannot be empty.".to_string(),
+            });
+        }
+        if !rule.threshold.is_finite() || rule.threshold <= 0.0 {
+            return Err(AppError::InvalidInput {
+                message: "Alert threshold must be a positive finite number.".to_string(),
+            });
+        }
+        rule.duration_secs = rule.duration_secs.clamp(0, 3_600);
+        rule.cooldown_secs = rule.cooldown_secs.clamp(5, 86_400);
+        rule.target_filter = rule
+            .target_filter
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+
+        let now = Utc::now().timestamp_millis();
+        let mut guard = self.config.write().map_err(|_| AppError::StorageError {
+            message: "Configuration lock was poisoned.".to_string(),
+        })?;
+
+        if rule.id.trim().is_empty() {
+            rule.id = Uuid::new_v4().to_string();
+            rule.created_at = now;
+            rule.updated_at = now;
+            guard.alert_rules.push(rule.clone());
+        } else if let Some(existing) = guard.alert_rules.iter_mut().find(|r| r.id == rule.id) {
+            rule.created_at = existing.created_at;
+            rule.updated_at = now;
+            *existing = rule.clone();
+        } else {
+            rule.created_at = if rule.created_at > 0 {
+                rule.created_at
+            } else {
+                now
+            };
+            rule.updated_at = now;
+            guard.alert_rules.push(rule.clone());
+        }
+
+        save_atomic(&self.path, &guard)?;
+        Ok(rule)
+    }
+
+    pub fn toggle_alert_rule(&self, id: &str, enabled: bool) -> Result<AlertRule, AppError> {
+        let mut guard = self.config.write().map_err(|_| AppError::StorageError {
+            message: "Configuration lock was poisoned.".to_string(),
+        })?;
+        let now = Utc::now().timestamp_millis();
+        let rule = guard
+            .alert_rules
+            .iter_mut()
+            .find(|r| r.id == id)
+            .ok_or_else(|| AppError::InvalidInput {
+                message: format!("Alert rule '{id}' was not found."),
+            })?;
+        rule.enabled = enabled;
+        rule.updated_at = now;
+        let cloned = rule.clone();
+        save_atomic(&self.path, &guard)?;
+        Ok(cloned)
+    }
+
+    pub fn delete_alert_rule(&self, id: &str) -> Result<bool, AppError> {
+        let mut guard = self.config.write().map_err(|_| AppError::StorageError {
+            message: "Configuration lock was poisoned.".to_string(),
+        })?;
+        let prev_len = guard.alert_rules.len();
+        guard.alert_rules.retain(|r| r.id != id);
+        let removed = guard.alert_rules.len() < prev_len;
         if removed {
             save_atomic(&self.path, &guard)?;
         }
@@ -682,6 +789,107 @@ mod tests {
         assert!(reloaded
             .delete_performance_profile(&saved_profile.id)
             .unwrap());
+
+        if let Some(parent) = path.parent() {
+            let _ = fs::remove_dir_all(parent);
+        }
+    }
+
+    #[test]
+    fn v03_config_migrates_tray_hud_and_validates_alert_rules() {
+        use crate::models::{AlertMetric, AlertSeverity};
+
+        let path = temp_config_path("v03_migration_alerts");
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("create parent");
+        }
+        let v03_json = r#"{
+            "schemaVersion": 1,
+            "settings": {
+                "refreshIntervalMs": 1500,
+                "theme": "dark",
+                "themePreset": "nord",
+                "defaultProcessView": "flat",
+                "confirmBeforeKill": true,
+                "profilePollIntervalMs": 5000,
+                "fontScale": 100
+            },
+            "performanceProfiles": [],
+            "cleanupRules": []
+        }"#;
+        fs::write(&path, v03_json).expect("write v03 json");
+
+        let store = ConfigStore::with_path(path.clone()).expect("load v03");
+        let cfg = store.get_config().expect("get config");
+        assert_eq!(cfg.settings.theme_preset, "nord");
+        assert!(cfg.settings.minimize_to_tray);
+        assert!(cfg.settings.show_tray_tooltip_metrics);
+        assert!(cfg.settings.hud_always_on_top);
+        assert_eq!(cfg.settings.hud_opacity, 94);
+        assert!(cfg.settings.hud_show_gpu);
+        assert!(cfg.settings.hud_show_net);
+        assert!(!cfg.settings.hud_show_disk);
+        assert!(cfg.alert_rules.is_empty());
+
+        let mut bad_opacity = cfg.settings.clone();
+        bad_opacity.hud_opacity = 12;
+        let clamped = store
+            .update_settings(bad_opacity)
+            .expect("clamp opacity")
+            .settings;
+        assert_eq!(clamped.hud_opacity, 60);
+
+        // Reject invalid alert rules
+        assert!(store
+            .upsert_alert_rule(AlertRule {
+                name: "   ".to_string(),
+                ..AlertRule::default()
+            })
+            .is_err());
+        assert!(store
+            .upsert_alert_rule(AlertRule {
+                name: "Bad Threshold".to_string(),
+                threshold: 0.0,
+                ..AlertRule::default()
+            })
+            .is_err());
+        assert!(store
+            .upsert_alert_rule(AlertRule {
+                name: "NaN Threshold".to_string(),
+                threshold: f64::NAN,
+                ..AlertRule::default()
+            })
+            .is_err());
+
+        let saved = store
+            .upsert_alert_rule(AlertRule {
+                name: "High Memory".to_string(),
+                enabled: true,
+                metric: AlertMetric::MemoryPercent,
+                threshold: 88.0,
+                duration_secs: 9_999,
+                cooldown_secs: 1,
+                severity: AlertSeverity::Critical,
+                target_filter: Some("   ".to_string()),
+                send_desktop_notification: true,
+                highlight_ui: true,
+                ..AlertRule::default()
+            })
+            .expect("save alert rule");
+        assert!(!saved.id.is_empty());
+        assert_eq!(saved.duration_secs, 3_600);
+        assert_eq!(saved.cooldown_secs, 5);
+        assert_eq!(saved.target_filter, None);
+
+        let toggled = store
+            .toggle_alert_rule(&saved.id, false)
+            .expect("toggle alert rule");
+        assert!(!toggled.enabled);
+
+        let reloaded = ConfigStore::with_path(path.clone()).expect("reload");
+        assert_eq!(reloaded.get_alert_rules().unwrap().len(), 1);
+        assert!(reloaded.delete_alert_rule(&saved.id).unwrap());
+        assert!(reloaded.get_alert_rules().unwrap().is_empty());
 
         if let Some(parent) = path.parent() {
             let _ = fs::remove_dir_all(parent);

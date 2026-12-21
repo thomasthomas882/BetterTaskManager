@@ -1,3 +1,4 @@
+pub mod alerts;
 pub mod commands;
 pub mod disk;
 pub mod error;
@@ -6,9 +7,14 @@ pub mod monitor;
 pub mod platform;
 pub mod profiles;
 pub mod storage;
+pub mod tray;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use tauri::{Manager, WindowEvent};
+
+use alerts::AlertEngine;
 use commands::system::AppState;
 use disk::{CleanupManager, DiskScanManager};
 use monitor::MonitorHandle;
@@ -28,6 +34,8 @@ pub fn run() {
         ProfileEngine::new(Arc::clone(&config))
             .expect("Failed to initialize performance profile engine"),
     );
+    let alerts = Arc::new(AlertEngine::new(Arc::clone(&config)));
+    let allow_exit = Arc::new(AtomicBool::new(false));
     let watcher_handle = Arc::clone(&profiles);
 
     let app_state = AppState {
@@ -36,14 +44,42 @@ pub fn run() {
         disk_scanner,
         cleanup,
         profiles,
+        alerts,
+        allow_exit,
     };
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(app_state)
-        .setup(move |_app| {
+        .setup(move |app| {
             watcher_handle.start_background_loop();
+            if let Err(err) = tray::init_system_tray(app) {
+                eprintln!("Warning: could not initialize system tray: {err}");
+            }
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    let app = window.app_handle();
+                    if let Some(state) = app.try_state::<AppState>() {
+                        let exiting = state.allow_exit.load(Ordering::Relaxed);
+                        let min_to_tray = state
+                            .config
+                            .get_config()
+                            .map(|c| c.settings.minimize_to_tray)
+                            .unwrap_or(false);
+                        if !exiting && min_to_tray {
+                            api.prevent_close();
+                            let _ = window.hide();
+                            return;
+                        }
+                    }
+                    if let Some(hud) = app.get_webview_window("hud") {
+                        let _ = hud.close();
+                    }
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::system::get_host_info,
@@ -75,6 +111,23 @@ pub fn run() {
             commands::profiles::get_profile_watcher_status,
             commands::profiles::set_profile_watcher_enabled,
             commands::profiles::clear_profile_enforcement_log,
+            commands::startup::get_startup_entries,
+            commands::startup::set_startup_entry_enabled,
+            commands::services::get_services,
+            commands::services::control_service,
+            commands::services::set_service_startup_type,
+            commands::alerts::get_alert_status,
+            commands::alerts::save_alert_rule,
+            commands::alerts::delete_alert_rule,
+            commands::alerts::toggle_alert_rule,
+            commands::alerts::set_alerts_enabled,
+            commands::alerts::acknowledge_all_alerts,
+            commands::alerts::clear_alert_events,
+            commands::alerts::test_alert_rule,
+            commands::window::toggle_mini_hud,
+            commands::window::get_mini_hud_visible,
+            commands::window::show_main_window,
+            commands::window::set_hud_always_on_top,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Better Task Manager");

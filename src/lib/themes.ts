@@ -89,6 +89,13 @@ export const DEFAULT_SETTINGS: AppSettings = {
   unitSystem: "binary",
   use24HourTime: true,
   portsRefreshIntervalMs: 3000,
+  minimizeToTray: true,
+  showTrayTooltipMetrics: true,
+  hudAlwaysOnTop: true,
+  hudOpacity: 94,
+  hudShowGpu: true,
+  hudShowNet: true,
+  hudShowDisk: false,
 };
 
 export const ACCENT_SWATCHES: Array<{ label: string; hex: string }> = [

@@ -2,6 +2,9 @@ export type ActiveTab =
   | "overview"
   | "processes"
   | "ports"
+  | "startup"
+  | "services"
+  | "alerts"
   | "disk"
   | "profiles"
   | "settings";
@@ -24,7 +27,15 @@ export type SidebarPosition = "left" | "right";
 export type ChartStyle = "area" | "line" | "step";
 export type OverviewColumns = "auto" | "one" | "two" | "three";
 export type UnitSystem = "binary" | "iec" | "decimal";
-export type StartupTab = "overview" | "processes" | "ports" | "disk" | "profiles";
+export type StartupTab =
+  | "overview"
+  | "processes"
+  | "ports"
+  | "startup"
+  | "services"
+  | "alerts"
+  | "disk"
+  | "profiles";
 
 export interface CustomColors {
   accentPrimary: string | null;
@@ -363,6 +374,13 @@ export interface AppSettings {
   unitSystem: UnitSystem;
   use24HourTime: boolean;
   portsRefreshIntervalMs: number;
+  minimizeToTray: boolean;
+  showTrayTooltipMetrics: boolean;
+  hudAlwaysOnTop: boolean;
+  hudOpacity: number;
+  hudShowGpu: boolean;
+  hudShowNet: boolean;
+  hudShowDisk: boolean;
 }
 
 export interface AppConfig {
@@ -370,6 +388,7 @@ export interface AppConfig {
   settings: AppSettings;
   performanceProfiles: PerformanceProfile[];
   cleanupRules: CleanupRule[];
+  alertRules: AlertRule[];
 }
 
 export interface StructuredAppError {
@@ -413,4 +432,161 @@ export interface PortsSnapshot {
   listeningCount: number;
   establishedCount: number;
   entries: PortEntry[];
+}
+
+// ---------------------------------------------------------------------------
+// v0.4.0: Startup Apps Manager
+// ---------------------------------------------------------------------------
+
+export type StartupSource =
+  | "registry_hkcu"
+  | "registry_hklm"
+  | "registry_hklm_wow64"
+  | "startup_folder_user"
+  | "startup_folder_common"
+  | "xdg_autostart_user"
+  | "xdg_autostart_system"
+  | "launch_agent";
+
+export type StartupScope = "current_user" | "all_users";
+export type StartupImpact = "high" | "medium" | "low" | "not_measured";
+
+export interface StartupEntry {
+  id: string;
+  name: string;
+  command: string;
+  executablePath: string | null;
+  publisher: string | null;
+  location: string;
+  source: StartupSource;
+  scope: StartupScope;
+  enabled: boolean;
+  impact: StartupImpact;
+  existsOnDisk: boolean;
+  requiresElevation: boolean;
+}
+
+export interface StartupSnapshot {
+  timestampMs: number;
+  totalCount: number;
+  enabledCount: number;
+  disabledCount: number;
+  entries: StartupEntry[];
+}
+
+// ---------------------------------------------------------------------------
+// v0.4.0: Windows / System Services Manager
+// ---------------------------------------------------------------------------
+
+export type ServiceState =
+  | "running"
+  | "stopped"
+  | "start_pending"
+  | "stop_pending"
+  | "paused"
+  | "pause_pending"
+  | "continue_pending"
+  | "unknown";
+
+export type ServiceStartupType =
+  | "automatic"
+  | "automatic_delayed"
+  | "manual"
+  | "disabled"
+  | "system"
+  | "unknown";
+
+export type ServiceAction = "start" | "stop" | "restart";
+
+export interface ServiceEntry {
+  name: string;
+  displayName: string;
+  description: string | null;
+  state: ServiceState;
+  startupType: ServiceStartupType;
+  pid: number | null;
+  binaryPath: string | null;
+  account: string | null;
+  canStop: boolean;
+  isProtected: boolean;
+}
+
+export interface ServicesSnapshot {
+  timestampMs: number;
+  totalCount: number;
+  runningCount: number;
+  stoppedCount: number;
+  entries: ServiceEntry[];
+}
+
+export interface ServiceActionResult {
+  serviceName: string;
+  action: string;
+  newState: ServiceState;
+  newStartupType: ServiceStartupType | null;
+  message: string;
+}
+
+// ---------------------------------------------------------------------------
+// v0.4.0: Alerts & Resource Thresholds
+// ---------------------------------------------------------------------------
+
+export type AlertMetric =
+  | "cpu_total"
+  | "memory_percent"
+  | "gpu_usage"
+  | "gpu_vram_percent"
+  | "disk_volume_percent"
+  | "process_cpu"
+  | "process_memory_mb";
+
+export type AlertSeverity = "info" | "warning" | "critical";
+
+export interface AlertRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  metric: AlertMetric;
+  threshold: number;
+  durationSecs: number;
+  cooldownSecs: number;
+  severity: AlertSeverity;
+  targetFilter: string | null;
+  sendDesktopNotification: boolean;
+  highlightUi: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AlertEvent {
+  id: string;
+  ruleId: string;
+  ruleName: string;
+  metric: AlertMetric;
+  severity: AlertSeverity;
+  observedValue: number;
+  threshold: number;
+  message: string;
+  target: string | null;
+  timestampMs: number;
+  acknowledged: boolean;
+}
+
+export interface ActiveAlertBreach {
+  ruleId: string;
+  ruleName: string;
+  metric: AlertMetric;
+  severity: AlertSeverity;
+  observedValue: number;
+  threshold: number;
+  message: string;
+  target: string | null;
+  sinceMs: number;
+}
+
+export interface AlertEngineStatus {
+  enabled: boolean;
+  activeBreaches: ActiveAlertBreach[];
+  recentEvents: AlertEvent[];
+  unacknowledgedCount: number;
 }

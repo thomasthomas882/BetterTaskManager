@@ -3,6 +3,10 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { priorityLabel } from "./format";
 import { DEFAULT_SETTINGS } from "./themes";
 import type {
+  ActiveAlertBreach,
+  AlertEngineStatus,
+  AlertEvent,
+  AlertRule,
   AppConfig,
   AppSettings,
   CleanupDryRunResult,
@@ -25,6 +29,13 @@ import type {
   ProfileEnforcementEntry,
   ProfileRunSummary,
   ProfileWatcherStatus,
+  ServiceAction,
+  ServiceActionResult,
+  ServiceEntry,
+  ServiceStartupType,
+  ServicesSnapshot,
+  StartupEntry,
+  StartupSnapshot,
   StructuredAppError,
   TelemetrySnapshot,
 } from "../types/models";
@@ -111,6 +122,7 @@ let demoConfig: AppConfig = {
       updatedAt: DEMO_START_MS,
     },
   ],
+  alertRules: [],
 };
 
 let demoProcesses: DemoProcState[] = [
@@ -723,7 +735,9 @@ export async function getTelemetrySnapshot(): Promise<TelemetrySnapshot> {
   if (isTauriRuntime()) {
     return invoke<TelemetrySnapshot>("get_telemetry_snapshot");
   }
-  return demoSnapshot();
+  const snap = demoSnapshot();
+  evaluateDemoAlerts(snap);
+  return snap;
 }
 
 export async function getProcessDetails(pid: number): Promise<ProcessDetails> {
@@ -905,6 +919,7 @@ export async function resetConfig(): Promise<AppConfig> {
     settings: structuredClone(DEFAULT_SETTINGS),
     performanceProfiles: [],
     cleanupRules: [],
+    alertRules: [],
   };
   return structuredClone(demoConfig);
 }
@@ -1623,4 +1638,610 @@ export async function copyTextToClipboard(text: string): Promise<void> {
   if (!ok) {
     throw new Error("Browser denied clipboard access.");
   }
+}
+
+// ---------------------------------------------------------------------------
+// v0.4.0: Startup Apps Manager IPC & Browser Preview
+// ---------------------------------------------------------------------------
+
+let demoStartupEntries: StartupEntry[] = [
+  {
+    id: "registry_hkcu::Discord",
+    name: "Discord",
+    command: `"C:\\Users\\emily\\AppData\\Local\\Discord\\Update.exe" --processStart Discord.exe`,
+    executablePath: "C:\\Users\\emily\\AppData\\Local\\Discord\\Update.exe",
+    publisher: "Discord Inc.",
+    location: "HKCU\\...\\CurrentVersion\\Run",
+    source: "registry_hkcu",
+    scope: "current_user",
+    enabled: true,
+    impact: "high",
+    existsOnDisk: true,
+    requiresElevation: false,
+  },
+  {
+    id: "registry_hkcu::Steam",
+    name: "Steam",
+    command: `"C:\\Program Files (x86)\\Steam\\steam.exe" -silent`,
+    executablePath: "C:\\Program Files (x86)\\Steam\\steam.exe",
+    publisher: "Valve Corporation",
+    location: "HKCU\\...\\CurrentVersion\\Run",
+    source: "registry_hkcu",
+    scope: "current_user",
+    enabled: true,
+    impact: "high",
+    existsOnDisk: true,
+    requiresElevation: false,
+  },
+  {
+    id: "registry_hkcu::OneDrive",
+    name: "Microsoft OneDrive",
+    command: `"C:\\Users\\emily\\AppData\\Local\\Microsoft\\OneDrive\\OneDrive.exe" /background`,
+    executablePath: "C:\\Users\\emily\\AppData\\Local\\Microsoft\\OneDrive\\OneDrive.exe",
+    publisher: "Microsoft Corporation",
+    location: "HKCU\\...\\CurrentVersion\\Run",
+    source: "registry_hkcu",
+    scope: "current_user",
+    enabled: false,
+    impact: "not_measured",
+    existsOnDisk: true,
+    requiresElevation: false,
+  },
+  {
+    id: "registry_hklm::Tailscale",
+    name: "Tailscale IPN",
+    command: `"C:\\Program Files\\Tailscale\\tailscale-ipn.exe"`,
+    executablePath: "C:\\Program Files\\Tailscale\\tailscale-ipn.exe",
+    publisher: "Tailscale Inc.",
+    location: "HKLM\\...\\CurrentVersion\\Run",
+    source: "registry_hklm",
+    scope: "all_users",
+    enabled: true,
+    impact: "medium",
+    existsOnDisk: true,
+    requiresElevation: true,
+  },
+  {
+    id: "registry_hklm::SecurityHealth",
+    name: "Windows Security Notification",
+    command: "%windir%\\system32\\SecurityHealthSystray.exe",
+    executablePath: "C:\\Windows\\System32\\SecurityHealthSystray.exe",
+    publisher: "Microsoft Corporation",
+    location: "HKLM\\...\\CurrentVersion\\Run",
+    source: "registry_hklm",
+    scope: "all_users",
+    enabled: true,
+    impact: "low",
+    existsOnDisk: true,
+    requiresElevation: true,
+  },
+  {
+    id: "startup_folder_user::QuickNotes.lnk",
+    name: "QuickNotes",
+    command: "C:\\Users\\emily\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\QuickNotes.lnk",
+    executablePath: "C:\\Tools\\QuickNotes\\QuickNotes.exe",
+    publisher: null,
+    location: "C:\\Users\\emily\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup",
+    source: "startup_folder_user",
+    scope: "current_user",
+    enabled: true,
+    impact: "low",
+    existsOnDisk: false,
+    requiresElevation: false,
+  },
+];
+
+export async function getStartupEntries(): Promise<StartupSnapshot> {
+  if (isTauriRuntime()) {
+    return invoke<StartupSnapshot>("get_startup_entries");
+  }
+  const entries = structuredClone(demoStartupEntries);
+  const enabledCount = entries.filter((e) => e.enabled).length;
+  return {
+    timestampMs: Date.now(),
+    totalCount: entries.length,
+    enabledCount,
+    disabledCount: entries.length - enabledCount,
+    entries,
+  };
+}
+
+export async function setStartupEntryEnabled(
+  id: string,
+  enabled: boolean
+): Promise<StartupEntry> {
+  if (isTauriRuntime()) {
+    return invoke<StartupEntry>("set_startup_entry_enabled", { id, enabled });
+  }
+  const target = demoStartupEntries.find((e) => e.id === id);
+  if (!target) {
+    throw {
+      code: "INVALID_INPUT",
+      message: `Startup entry '${id}' was not found.`,
+    } satisfies StructuredAppError;
+  }
+  target.enabled = enabled;
+  target.impact = enabled
+    ? target.name.toLowerCase().includes("discord") ||
+      target.name.toLowerCase().includes("steam") ||
+      target.name.toLowerCase().includes("onedrive")
+      ? "high"
+      : target.name.toLowerCase().includes("tailscale")
+        ? "medium"
+        : "low"
+    : "not_measured";
+  return structuredClone(target);
+}
+
+// ---------------------------------------------------------------------------
+// v0.4.0: Services Manager IPC & Browser Preview
+// ---------------------------------------------------------------------------
+
+let demoServices: ServiceEntry[] = [
+  {
+    name: "RpcSs",
+    displayName: "Remote Procedure Call (RPC)",
+    description: "The RPCSS service is the Service Control Manager for COM and DCOM servers.",
+    state: "running",
+    startupType: "automatic",
+    pid: 1988,
+    binaryPath: "C:\\Windows\\system32\\svchost.exe -k rpcss -p",
+    account: "NT AUTHORITY\\NetworkService",
+    canStop: false,
+    isProtected: true,
+  },
+  {
+    name: "WinDefend",
+    displayName: "Microsoft Defender Antivirus Service",
+    description: "Helps protect users from malware and other potentially unwanted software.",
+    state: "running",
+    startupType: "automatic",
+    pid: 4120,
+    binaryPath: `"C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\MsMpEng.exe"`,
+    account: "LocalSystem",
+    canStop: false,
+    isProtected: true,
+  },
+  {
+    name: "Spooler",
+    displayName: "Print Spooler",
+    description: "This service spools print jobs and handles interaction with the printer.",
+    state: "running",
+    startupType: "automatic",
+    pid: 3180,
+    binaryPath: "C:\\Windows\\System32\\spoolsv.exe",
+    account: "LocalSystem",
+    canStop: true,
+    isProtected: false,
+  },
+  {
+    name: "Tailscale",
+    displayName: "Tailscale",
+    description: "Connects this computer to your Tailscale mesh VPN network.",
+    state: "running",
+    startupType: "automatic",
+    pid: 7364,
+    binaryPath: `"C:\\Program Files\\Tailscale\\tailscaled.exe"`,
+    account: "LocalSystem",
+    canStop: true,
+    isProtected: false,
+  },
+  {
+    name: "wuauserv",
+    displayName: "Windows Update",
+    description: "Enables the detection, download, and installation of updates for Windows.",
+    state: "stopped",
+    startupType: "manual",
+    pid: null,
+    binaryPath: "C:\\Windows\\system32\\svchost.exe -k netsvcs -p",
+    account: "LocalSystem",
+    canStop: false,
+    isProtected: false,
+  },
+  {
+    name: "SysMain",
+    displayName: "SysMain",
+    description: "Maintains and improves system performance over time.",
+    state: "running",
+    startupType: "automatic_delayed",
+    pid: 2440,
+    binaryPath: "C:\\Windows\\system32\\svchost.exe -k LocalSystemNetworkRestricted -p",
+    account: "LocalSystem",
+    canStop: true,
+    isProtected: false,
+  },
+  {
+    name: "RemoteRegistry",
+    displayName: "Remote Registry",
+    description: "Enables remote users to modify registry settings on this computer.",
+    state: "stopped",
+    startupType: "disabled",
+    pid: null,
+    binaryPath: "C:\\Windows\\system32\\svchost.exe -k localService -p",
+    account: "NT AUTHORITY\\LocalService",
+    canStop: false,
+    isProtected: false,
+  },
+  {
+    name: "BITS",
+    displayName: "Background Intelligent Transfer Service",
+    description: "Transfers files in the background using idle network bandwidth.",
+    state: "running",
+    startupType: "automatic_delayed",
+    pid: 5120,
+    binaryPath: "C:\\Windows\\System32\\svchost.exe -k netsvcs -p",
+    account: "LocalSystem",
+    canStop: true,
+    isProtected: false,
+  },
+];
+
+export async function getServices(): Promise<ServicesSnapshot> {
+  if (isTauriRuntime()) {
+    return invoke<ServicesSnapshot>("get_services");
+  }
+  const entries = structuredClone(demoServices);
+  return {
+    timestampMs: Date.now(),
+    totalCount: entries.length,
+    runningCount: entries.filter((s) => s.state === "running").length,
+    stoppedCount: entries.filter((s) => s.state === "stopped").length,
+    entries,
+  };
+}
+
+export async function controlService(
+  serviceName: string,
+  action: ServiceAction
+): Promise<ServiceActionResult> {
+  if (isTauriRuntime()) {
+    return invoke<ServiceActionResult>("control_service", { serviceName, action });
+  }
+  const svc = demoServices.find((s) => s.name === serviceName);
+  if (!svc) {
+    throw {
+      code: "INVALID_INPUT",
+      message: `Service '${serviceName}' was not found.`,
+    } satisfies StructuredAppError;
+  }
+  if ((action === "stop" || action === "restart") && svc.isProtected) {
+    throw {
+      code: "PERMISSION_DENIED",
+      message: `Service '${serviceName}' is protected and cannot be stopped or restarted.`,
+      hint: "Core OS services are protected to prevent destabilizing Windows.",
+      isPermissionDenied: true,
+    } satisfies StructuredAppError;
+  }
+  if (action === "start" || action === "restart") {
+    svc.state = "running";
+    svc.pid = svc.pid ?? Math.floor(2000 + Math.random() * 8000);
+    svc.canStop = !svc.isProtected;
+  } else {
+    svc.state = "stopped";
+    svc.pid = null;
+    svc.canStop = false;
+  }
+  return {
+    serviceName,
+    action,
+    newState: svc.state,
+    newStartupType: null,
+    message: `Service '${serviceName}' ${action} completed (state: ${svc.state}).`,
+  };
+}
+
+export async function setServiceStartupType(
+  serviceName: string,
+  startupType: ServiceStartupType
+): Promise<ServiceActionResult> {
+  if (isTauriRuntime()) {
+    return invoke<ServiceActionResult>("set_service_startup_type", {
+      serviceName,
+      startupType,
+    });
+  }
+  const svc = demoServices.find((s) => s.name === serviceName);
+  if (!svc) {
+    throw {
+      code: "INVALID_INPUT",
+      message: `Service '${serviceName}' was not found.`,
+    } satisfies StructuredAppError;
+  }
+  if (svc.isProtected) {
+    throw {
+      code: "PERMISSION_DENIED",
+      message: `Service '${serviceName}' is protected and its startup type cannot be modified.`,
+      isPermissionDenied: true,
+    } satisfies StructuredAppError;
+  }
+  svc.startupType = startupType;
+  return {
+    serviceName,
+    action: "set_startup_type",
+    newState: svc.state,
+    newStartupType: startupType,
+    message: `Updated startup type for '${serviceName}' to ${startupType}.`,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// v0.4.0: Alerts & Resource Thresholds IPC & Browser Preview
+// ---------------------------------------------------------------------------
+
+let demoAlertsEnabled = true;
+let demoAlertEvents: AlertEvent[] = [];
+let demoActiveBreaches: ActiveAlertBreach[] = [];
+const demoBreachSince = new Map<string, number>();
+const demoLastFired = new Map<string, number>();
+
+function measureDemoRule(
+  rule: AlertRule,
+  snap: TelemetrySnapshot
+): { observed: number; target: string | null } | null {
+  const f = rule.targetFilter?.trim().toLowerCase() || null;
+  switch (rule.metric) {
+    case "cpu_total":
+      return { observed: snap.system.cpu.totalUsagePercent, target: null };
+    case "memory_percent":
+      return { observed: snap.system.memory.usagePercent, target: null };
+    case "gpu_usage": {
+      const gpus = snap.system.gpus.filter(
+        (g) => (!f || g.name.toLowerCase().includes(f)) && g.usagePercent !== null
+      );
+      if (gpus.length === 0) return null;
+      const top = gpus.reduce((a, b) => ((b.usagePercent ?? 0) > (a.usagePercent ?? 0) ? b : a));
+      return { observed: top.usagePercent ?? 0, target: top.name };
+    }
+    case "gpu_vram_percent": {
+      const gpus = snap.system.gpus.filter(
+        (g) =>
+          (!f || g.name.toLowerCase().includes(f)) &&
+          g.usedMemoryBytes !== null &&
+          (g.totalMemoryBytes ?? 0) > 0
+      );
+      if (gpus.length === 0) return null;
+      const pct = (g: (typeof gpus)[number]) =>
+        ((g.usedMemoryBytes ?? 0) / (g.totalMemoryBytes ?? 1)) * 100;
+      const top = gpus.reduce((a, b) => (pct(b) > pct(a) ? b : a));
+      return { observed: pct(top), target: top.name };
+    }
+    case "disk_volume_percent": {
+      const vols = snap.system.disk.volumes.filter(
+        (v) =>
+          !f ||
+          v.mountPoint.toLowerCase().includes(f) ||
+          v.name.toLowerCase().includes(f)
+      );
+      if (vols.length === 0) return null;
+      const top = vols.reduce((a, b) => (b.usagePercent > a.usagePercent ? b : a));
+      return { observed: top.usagePercent, target: top.mountPoint };
+    }
+    case "process_cpu": {
+      const procs = snap.processes.filter((p) => !f || p.name.toLowerCase().includes(f));
+      if (procs.length === 0) return null;
+      const top = procs.reduce((a, b) => (b.cpuPercent > a.cpuPercent ? b : a));
+      return { observed: top.cpuPercent, target: `${top.name} (PID ${top.pid})` };
+    }
+    case "process_memory_mb": {
+      const procs = snap.processes.filter((p) => !f || p.name.toLowerCase().includes(f));
+      if (procs.length === 0) return null;
+      const top = procs.reduce((a, b) => (b.memoryBytes > a.memoryBytes ? b : a));
+      return {
+        observed: top.memoryBytes / (1024 * 1024),
+        target: `${top.name} (PID ${top.pid})`,
+      };
+    }
+  }
+}
+
+function evaluateDemoAlerts(snap: TelemetrySnapshot): void {
+  if (!demoAlertsEnabled) {
+    demoActiveBreaches = [];
+    demoBreachSince.clear();
+    return;
+  }
+  const now = Date.now();
+  const nextBreaches: ActiveAlertBreach[] = [];
+  for (const rule of demoConfig.alertRules) {
+    if (!rule.enabled) {
+      demoBreachSince.delete(rule.id);
+      continue;
+    }
+    const measured = measureDemoRule(rule, snap);
+    if (!measured || measured.observed < rule.threshold) {
+      demoBreachSince.delete(rule.id);
+      continue;
+    }
+    const sinceMs = demoBreachSince.get(rule.id) ?? now;
+    demoBreachSince.set(rule.id, sinceMs);
+    const unit = rule.metric === "process_memory_mb" ? " MB" : "%";
+    const msg = measured.target
+      ? `${rule.name} on ${measured.target}: ${measured.observed.toFixed(1)}${unit} (threshold ${rule.threshold.toFixed(1)}${unit}).`
+      : `${rule.name}: ${measured.observed.toFixed(1)}${unit} (threshold ${rule.threshold.toFixed(1)}${unit}).`;
+
+    nextBreaches.push({
+      ruleId: rule.id,
+      ruleName: rule.name,
+      metric: rule.metric,
+      severity: rule.severity,
+      observedValue: measured.observed,
+      threshold: rule.threshold,
+      message: msg,
+      target: measured.target,
+      sinceMs,
+    });
+
+    const last = demoLastFired.get(rule.id) ?? 0;
+    if (now - sinceMs >= rule.durationSecs * 1000 && now - last >= rule.cooldownSecs * 1000) {
+      demoLastFired.set(rule.id, now);
+      const ev: AlertEvent = {
+        id: `demo-ev-${now}-${Math.random().toString(36).slice(2, 6)}`,
+        ruleId: rule.id,
+        ruleName: rule.name,
+        metric: rule.metric,
+        severity: rule.severity,
+        observedValue: measured.observed,
+        threshold: rule.threshold,
+        message: msg,
+        target: measured.target,
+        timestampMs: now,
+        acknowledged: false,
+      };
+      demoAlertEvents = [ev, ...demoAlertEvents].slice(0, 150);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("btm-alert-triggered", { detail: ev }));
+      }
+    }
+  }
+  demoActiveBreaches = nextBreaches;
+}
+
+export async function getAlertStatus(): Promise<AlertEngineStatus> {
+  if (isTauriRuntime()) {
+    return invoke<AlertEngineStatus>("get_alert_status");
+  }
+  return {
+    enabled: demoAlertsEnabled,
+    activeBreaches: structuredClone(demoActiveBreaches),
+    recentEvents: structuredClone(demoAlertEvents),
+    unacknowledgedCount: demoAlertEvents.filter((e) => !e.acknowledged).length,
+  };
+}
+
+export async function saveAlertRule(rule: AlertRule): Promise<AlertRule> {
+  if (isTauriRuntime()) {
+    return invoke<AlertRule>("save_alert_rule", { rule });
+  }
+  const now = Date.now();
+  const clean: AlertRule = {
+    ...rule,
+    id: rule.id || `demo-alert-${now}-${Math.random().toString(36).slice(2, 6)}`,
+    name: rule.name.trim(),
+    targetFilter: rule.targetFilter?.trim() || null,
+    createdAt: rule.createdAt || now,
+    updatedAt: now,
+  };
+  const idx = demoConfig.alertRules.findIndex((r) => r.id === clean.id);
+  if (idx >= 0) {
+    demoConfig.alertRules[idx] = clean;
+  } else {
+    demoConfig.alertRules.push(clean);
+  }
+  return structuredClone(clean);
+}
+
+export async function deleteAlertRule(id: string): Promise<boolean> {
+  if (isTauriRuntime()) {
+    return invoke<boolean>("delete_alert_rule", { id });
+  }
+  const prev = demoConfig.alertRules.length;
+  demoConfig.alertRules = demoConfig.alertRules.filter((r) => r.id !== id);
+  demoActiveBreaches = demoActiveBreaches.filter((b) => b.ruleId !== id);
+  demoBreachSince.delete(id);
+  return demoConfig.alertRules.length < prev;
+}
+
+export async function toggleAlertRule(id: string, enabled: boolean): Promise<AlertRule> {
+  if (isTauriRuntime()) {
+    return invoke<AlertRule>("toggle_alert_rule", { id, enabled });
+  }
+  const rule = demoConfig.alertRules.find((r) => r.id === id);
+  if (!rule) {
+    throw { code: "INVALID_INPUT", message: `Alert rule '${id}' not found.` } satisfies StructuredAppError;
+  }
+  rule.enabled = enabled;
+  rule.updatedAt = Date.now();
+  return structuredClone(rule);
+}
+
+export async function setAlertsEnabled(enabled: boolean): Promise<AlertEngineStatus> {
+  if (isTauriRuntime()) {
+    return invoke<AlertEngineStatus>("set_alerts_enabled", { enabled });
+  }
+  demoAlertsEnabled = enabled;
+  if (!enabled) {
+    demoActiveBreaches = [];
+    demoBreachSince.clear();
+  }
+  return getAlertStatus();
+}
+
+export async function acknowledgeAllAlerts(): Promise<AlertEngineStatus> {
+  if (isTauriRuntime()) {
+    return invoke<AlertEngineStatus>("acknowledge_all_alerts");
+  }
+  demoAlertEvents = demoAlertEvents.map((e) => ({ ...e, acknowledged: true }));
+  return getAlertStatus();
+}
+
+export async function clearAlertEvents(): Promise<AlertEngineStatus> {
+  if (isTauriRuntime()) {
+    return invoke<AlertEngineStatus>("clear_alert_events");
+  }
+  demoAlertEvents = [];
+  return getAlertStatus();
+}
+
+export async function testAlertRule(id: string): Promise<AlertEvent> {
+  if (isTauriRuntime()) {
+    return invoke<AlertEvent>("test_alert_rule", { id });
+  }
+  const rule = demoConfig.alertRules.find((r) => r.id === id);
+  if (!rule) {
+    throw { code: "INVALID_INPUT", message: `Alert rule '${id}' not found.` } satisfies StructuredAppError;
+  }
+  const unit = rule.metric === "process_memory_mb" ? " MB" : "%";
+  const ev: AlertEvent = {
+    id: `demo-test-${Date.now()}`,
+    ruleId: rule.id,
+    ruleName: rule.name,
+    metric: rule.metric,
+    severity: rule.severity,
+    observedValue: rule.threshold,
+    threshold: rule.threshold,
+    message: `[Test] ${rule.name} triggered threshold (${rule.threshold.toFixed(1)}${unit}).`,
+    target: rule.targetFilter,
+    timestampMs: Date.now(),
+    acknowledged: false,
+  };
+  demoAlertEvents = [ev, ...demoAlertEvents].slice(0, 150);
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("btm-alert-triggered", { detail: ev }));
+  }
+  return structuredClone(ev);
+}
+
+// ---------------------------------------------------------------------------
+// v0.4.0: System Tray & Mini HUD Window Controls
+// ---------------------------------------------------------------------------
+
+let demoHudVisible = false;
+
+export async function toggleMiniHud(): Promise<boolean> {
+  if (isTauriRuntime()) {
+    return invoke<boolean>("toggle_mini_hud");
+  }
+  demoHudVisible = !demoHudVisible;
+  return demoHudVisible;
+}
+
+export async function getMiniHudVisible(): Promise<boolean> {
+  if (isTauriRuntime()) {
+    return invoke<boolean>("get_mini_hud_visible");
+  }
+  return demoHudVisible;
+}
+
+export async function showMainWindow(): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke<void>("show_main_window");
+  }
+}
+
+export async function setHudAlwaysOnTop(enabled: boolean): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke<void>("set_hud_always_on_top", { enabled });
+    return;
+  }
+  demoConfig.settings.hudAlwaysOnTop = enabled;
 }

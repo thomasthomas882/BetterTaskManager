@@ -1,7 +1,9 @@
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
 
+use crate::alerts::AlertEngine;
 use crate::disk::{CleanupManager, DiskScanManager};
 use crate::error::AppError;
 use crate::models::{HostInfo, TelemetrySnapshot};
@@ -15,6 +17,8 @@ pub struct AppState {
     pub disk_scanner: Arc<DiskScanManager>,
     pub cleanup: Arc<CleanupManager>,
     pub profiles: Arc<ProfileEngine>,
+    pub alerts: Arc<AlertEngine>,
+    pub allow_exit: Arc<AtomicBool>,
 }
 
 #[tauri::command]
@@ -25,9 +29,31 @@ pub async fn get_host_info(state: State<'_, AppState>) -> Result<HostInfo, AppEr
 
 #[tauri::command]
 pub async fn get_telemetry_snapshot(
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<TelemetrySnapshot, AppError> {
-    state.monitor.sample().await
+    let snapshot = state.monitor.sample().await?;
+
+    let fired = state.alerts.evaluate_snapshot(&snapshot);
+    for (event, send_notify) in fired {
+        let _ = app.emit("alert-triggered", &event);
+        if send_notify {
+            let title = format!("Better Task Manager — {}", event.rule_name);
+            let body = event.message.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::platform::send_desktop_notification(&title, &body);
+            });
+        }
+    }
+
+    let show_tooltip = state
+        .config
+        .get_config()
+        .map(|c| c.settings.show_tray_tooltip_metrics)
+        .unwrap_or(true);
+    crate::tray::update_tray_tooltip(&app, &snapshot, show_tooltip);
+
+    Ok(snapshot)
 }
 
 #[tauri::command]

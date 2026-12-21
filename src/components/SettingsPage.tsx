@@ -6,6 +6,7 @@ import {
   Info,
   LayoutGrid,
   Palette,
+  PictureInPicture2,
   RotateCcw,
   Shield,
   SlidersHorizontal,
@@ -30,7 +31,7 @@ import type {
   UiDensity,
   UnitSystem,
 } from "../types/models";
-import { copyTextToClipboard } from "../lib/tauri";
+import { copyTextToClipboard, setHudAlwaysOnTop } from "../lib/tauri";
 import { formatBytes, formatTimeShort } from "../lib/format";
 import {
   ACCENT_SWATCHES,
@@ -47,6 +48,8 @@ type SettingsSubTab = "theme" | "layout" | "data" | "behavior";
 interface SettingsPageProps {
   config: AppConfig;
   hostInfo: HostInfo | null;
+  miniHudVisible?: boolean;
+  onToggleMiniHud?: () => void;
   onSaveSettings: (next: AppSettings) => Promise<AppConfig>;
   onPatchSettings: (partial: Partial<AppSettings>) => Promise<AppConfig>;
   onResetAppearance: () => Promise<AppConfig>;
@@ -177,6 +180,8 @@ function ToggleRow({ label, description, checked, onChange }: ToggleRowProps) {
 export function SettingsPage({
   config,
   hostInfo,
+  miniHudVisible = false,
+  onToggleMiniHud,
   onSaveSettings,
   onPatchSettings,
   onResetAppearance,
@@ -600,7 +605,7 @@ export function SettingsPage({
 
             {/* Surface & Metric Color Overrides */}
             <div
-              className="grid grid-cols-1 lg:grid-cols-2"
+              className="grid grid-cols-1 2xl:grid-cols-2"
               style={{ gap: "var(--grid-gap)" }}
             >
               <section
@@ -612,28 +617,28 @@ export function SettingsPage({
                 </h3>
                 <ColorOverrideRow
                   label="App Canvas"
-                  description="Main viewport background"
+                  description="Main background"
                   overrideValue={settings.customColors.bgApp}
                   effectiveValue={effectivePalette.bgApp}
                   onCommit={(hex) => setCustomColor("bgApp", hex)}
                 />
                 <ColorOverrideRow
                   label="Sidebar"
-                  description="Navigation rail surface"
+                  description="Nav rail background"
                   overrideValue={settings.customColors.bgSidebar}
                   effectiveValue={effectivePalette.bgSidebar}
                   onCommit={(hex) => setCustomColor("bgSidebar", hex)}
                 />
                 <ColorOverrideRow
                   label="Card Surface"
-                  description="Panels, tables, and modals"
+                  description="Panels & modals"
                   overrideValue={settings.customColors.bgSurface}
                   effectiveValue={effectivePalette.bgSurface}
                   onCommit={(hex) => setCustomColor("bgSurface", hex)}
                 />
                 <ColorOverrideRow
                   label="Elevated Surface"
-                  description="Inputs, chips, and inner blocks"
+                  description="Inputs & chips"
                   overrideValue={settings.customColors.bgElevated}
                   effectiveValue={effectivePalette.bgElevated}
                   onCommit={(hex) => setCustomColor("bgElevated", hex)}
@@ -1013,6 +1018,9 @@ export function SettingsPage({
                 <option value="overview">System Overview</option>
                 <option value="processes">Live Processes</option>
                 <option value="ports">Ports Explorer</option>
+                <option value="startup">Startup Apps</option>
+                <option value="services">Windows Services</option>
+                <option value="alerts">Alerts &amp; Thresholds</option>
                 <option value="disk">Disk Analyzer</option>
                 <option value="profiles">Performance Profiles</option>
               </select>
@@ -1346,6 +1354,106 @@ export function SettingsPage({
               checked={settings.confirmBeforeKill}
               onChange={(checked) => void patch({ confirmBeforeKill: checked })}
             />
+          </section>
+
+          {/* System Tray & Mini HUD Overlay */}
+          <section
+            className="surface-card flex flex-col gap-4"
+            style={{ padding: "var(--card-padding)" }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                  System Tray &amp; Mini HUD Overlay
+                </h3>
+                <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                  Keep monitoring quietly in the tray and pin a compact live bar above other windows.
+                </p>
+              </div>
+              {onToggleMiniHud && (
+                <button
+                  type="button"
+                  onClick={onToggleMiniHud}
+                  className={`h-8 px-3 rounded-md text-xs font-medium inline-flex items-center gap-1.5 border cursor-pointer ${
+                    miniHudVisible
+                      ? "badge-accent border-[var(--accent-primary-border)]"
+                      : "bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                  }`}
+                >
+                  <PictureInPicture2 className="w-3.5 h-3.5" />
+                  <span>{miniHudVisible ? "Hide Mini HUD" : "Open Mini HUD"}</span>
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+              <ToggleRow
+                label="Minimize to System Tray on Close"
+                description="Hide main window to the tray instead of exiting (quit via tray menu)"
+                checked={settings.minimizeToTray}
+                onChange={(checked) => void patch({ minimizeToTray: checked })}
+              />
+              <ToggleRow
+                label="Show Live Metrics in Tray Tooltip"
+                description="Display live CPU, RAM, and GPU stats when hovering the tray icon"
+                checked={settings.showTrayTooltipMetrics}
+                onChange={(checked) =>
+                  void patch({ showTrayTooltipMetrics: checked })
+                }
+              />
+              <ToggleRow
+                label="Mini HUD Always on Top"
+                description="Pin the compact floating HUD bar above other desktop windows"
+                checked={settings.hudAlwaysOnTop}
+                onChange={(checked) => {
+                  void setHudAlwaysOnTop(checked).catch(() => {});
+                  void patch({ hudAlwaysOnTop: checked });
+                }}
+              />
+              <div className="flex flex-col justify-center gap-1.5 p-3 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)]">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-[var(--text-primary)]">
+                    Mini HUD Opacity
+                  </span>
+                  <span className="font-mono-num font-semibold text-accent">
+                    {settings.hudOpacity}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={60}
+                  max={100}
+                  step={2}
+                  aria-label="Mini HUD opacity percentage"
+                  value={settings.hudOpacity}
+                  onChange={(e) =>
+                    void patch({ hudOpacity: Number(e.target.value) })
+                  }
+                  className="w-full cursor-pointer"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <ToggleRow
+                label="Show GPU in HUD"
+                description="GPU load & VRAM"
+                checked={settings.hudShowGpu}
+                onChange={(checked) => void patch({ hudShowGpu: checked })}
+              />
+              <ToggleRow
+                label="Show Network in HUD"
+                description="RX / TX throughput"
+                checked={settings.hudShowNet}
+                onChange={(checked) => void patch({ hudShowNet: checked })}
+              />
+              <ToggleRow
+                label="Show Disk in HUD"
+                description="Read / write rate"
+                checked={settings.hudShowDisk}
+                onChange={(checked) => void patch({ hudShowDisk: checked })}
+              />
+            </div>
           </section>
 
           {/* Export / Import & Reset */}

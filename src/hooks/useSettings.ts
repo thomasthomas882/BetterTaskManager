@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import { getConfig, resetConfig, updateSettings } from "../lib/tauri";
+import { listen } from "@tauri-apps/api/event";
+import {
+  getConfig,
+  isTauriRuntime,
+  resetConfig,
+  updateSettings,
+} from "../lib/tauri";
 import { setFormattingPreferences } from "../lib/format";
 import {
   applySettingsToDocument,
@@ -16,6 +22,7 @@ const DEFAULT_CONFIG: AppConfig = {
   settings: { ...DEFAULT_SETTINGS },
   performanceProfiles: [],
   cleanupRules: [],
+  alertRules: [],
 };
 
 function resolveTheme(pref: ThemePreference): "dark" | "light" {
@@ -50,6 +57,30 @@ export function useSettings() {
       });
     return () => {
       active = false;
+    };
+  }, []);
+
+  // Keep main and Mini HUD windows synchronized when settings change in another window
+  useEffect(() => {
+    if (!isTauriRuntime()) return undefined;
+    let unlisten: (() => void) | null = null;
+    let active = true;
+    void listen<AppConfig>("settings-updated", (event) => {
+      if (!active) return;
+      setConfig({
+        ...event.payload,
+        settings: mergeSettingsWithDefaults(event.payload.settings),
+      });
+    }).then((fn) => {
+      if (active) {
+        unlisten = fn;
+      } else {
+        fn();
+      }
+    });
+    return () => {
+      active = false;
+      if (unlisten) unlisten();
     };
   }, []);
 

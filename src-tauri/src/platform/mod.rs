@@ -182,6 +182,55 @@ mod tests {
         assert_eq!(service_hint_for_port(41641), Some("Tailscale"));
         assert_eq!(service_hint_for_port(54321), None);
     }
+
+    #[test]
+    fn parses_startup_commands_and_startup_approved_bytes() {
+        assert_eq!(
+            parse_startup_command(r#""C:\Program Files\App One\app.exe" --minimized"#),
+            Some(r"C:\Program Files\App One\app.exe".to_string())
+        );
+        assert_eq!(
+            parse_startup_command(r"C:\Windows\System32\OneDrive.exe /background"),
+            Some(r"C:\Windows\System32\OneDrive.exe".to_string())
+        );
+        assert_eq!(
+            parse_startup_command(r"C:\Tools\script.bat arg1"),
+            Some(r"C:\Tools\script.bat".to_string())
+        );
+        assert_eq!(parse_startup_command("   "), None);
+
+        std::env::set_var("BTM_TEST_ROOT", "/opt/test");
+        assert_eq!(
+            parse_startup_command(r#""%BTM_TEST_ROOT%/bin/helper.exe" --flag"#),
+            Some("/opt/test/bin/helper.exe".to_string())
+        );
+        std::env::remove_var("BTM_TEST_ROOT");
+
+        assert!(is_startup_approved_enabled(&[]));
+        assert!(is_startup_approved_enabled(&[0x02, 0, 0, 0]));
+        assert!(is_startup_approved_enabled(&[0x06, 0, 0, 0]));
+        assert!(!is_startup_approved_enabled(&[0x03, 0, 0, 0]));
+        assert!(!is_startup_approved_enabled(&[0x01, 0, 0, 0]));
+
+        let en = build_startup_approved_bytes(true, 123_456);
+        assert_eq!(en, [0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert!(is_startup_approved_enabled(&en));
+
+        let dis = build_startup_approved_bytes(false, 0x0102_0304_0506_0708);
+        assert_eq!(dis[0], 0x03);
+        assert_eq!(&dis[4..12], &0x0102_0304_0506_0708u64.to_le_bytes());
+        assert!(!is_startup_approved_enabled(&dis));
+    }
+
+    #[test]
+    fn guards_protected_windows_services() {
+        assert!(is_protected_windows_service("RpcSs"));
+        assert!(is_protected_windows_service("windefend"));
+        assert!(is_protected_windows_service("MPSSVC"));
+        assert!(is_protected_windows_service("EventLog"));
+        assert!(!is_protected_windows_service("Spooler"));
+        assert!(!is_protected_windows_service("SysMain"));
+    }
 }
 
 /// Decodes a Windows `MIB_*ROW_OWNER_PID` port value stored in network byte order
@@ -231,4 +280,235 @@ pub fn service_hint_for_port(port: u16) -> Option<&'static str> {
         41641 => Some("Tailscale"),
         _ => None,
     }
+}
+
+/// Expands `%VAR%` environment placeholders and extracts the executable path from a startup command.
+pub fn parse_startup_command(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let extracted = if let Some(after_quote) = trimmed.strip_prefix('"') {
+        let end = after_quote.find('"')?;
+        after_quote[..end].trim().to_string()
+    } else {
+        let lower = trimmed.to_ascii_lowercase();
+        let exts = [".exe", ".bat", ".cmd", ".lnk", ".msc", ".vbs"];
+        let mut found: Option<usize> = None;
+        for ext in exts {
+            if let Some(pos) = lower.find(ext) {
+                let end = pos + ext.len();
+                let next_ok = trimmed
+                    .as_bytes()
+                    .get(end)
+                    .map(|b| b.is_ascii_whitespace() || *b == b'"' || *b == b',')
+                    .unwrap_or(true);
+                if next_ok && found.map(|cur| end < cur).unwrap_or(true) {
+                    found = Some(end);
+                }
+            }
+        }
+        match found {
+            Some(end) => trimmed[..end].trim().to_string(),
+            None => trimmed
+                .split_whitespace()
+                .next()
+                .map(|s| s.to_string())
+                .unwrap_or_default(),
+        }
+    };
+
+    if extracted.is_empty() {
+        return None;
+    }
+
+    Some(expand_percent_env_vars(&extracted))
+}
+
+fn expand_percent_env_vars(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        if let Some(end) = after.find('%') {
+            let var_name = &after[..end];
+            if !var_name.is_empty() {
+                if let Ok(val) = std::env::var(var_name) {
+                    out.push_str(&val);
+                } else if let Ok((_, val)) = std::env::vars()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(var_name))
+                    .ok_or(())
+                {
+                    out.push_str(&val);
+                } else {
+                    out.push('%');
+                    out.push_str(var_name);
+                    out.push('%');
+                }
+            } else {
+                out.push('%');
+            }
+            rest = &after[end + 1..];
+        } else {
+            out.push('%');
+            out.push_str(after);
+            return out;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Decodes Windows `Explorer\StartupApproved\*` binary flag: even first byte = enabled, odd = disabled.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn is_startup_approved_enabled(bytes: &[u8]) -> bool {
+    match bytes.first() {
+        None => true,
+        Some(flag) => flag % 2 == 0,
+    }
+}
+
+/// Encodes a 12-byte Windows `Explorer\StartupApproved\*` `REG_BINARY` value.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn build_startup_approved_bytes(enabled: bool, disabled_filetime: u64) -> [u8; 12] {
+    let mut out = [0u8; 12];
+    if enabled {
+        out[0] = 0x02;
+    } else {
+        out[0] = 0x03;
+        out[4..12].copy_from_slice(&disabled_filetime.to_le_bytes());
+    }
+    out
+}
+
+/// Guard blocking stop/restart/disable of critical Windows OS services.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn is_protected_windows_service(service_name: &str) -> bool {
+    matches!(
+        service_name.trim().to_ascii_lowercase().as_str(),
+        "rpcss"
+            | "dcomlaunch"
+            | "lsm"
+            | "samss"
+            | "wininit"
+            | "coremessagingregistrar"
+            | "bfe"
+            | "brokerinfrastructure"
+            | "power"
+            | "plugplay"
+            | "eventlog"
+            | "cryptsvc"
+            | "windefend"
+            | "securityhealthservice"
+            | "mpssvc"
+            | "gpsvc"
+    )
+}
+
+/// Heuristic startup impact classification based on entry name/command.
+pub fn estimate_startup_impact(
+    name: &str,
+    command: &str,
+    enabled: bool,
+) -> crate::models::StartupImpact {
+    use crate::models::StartupImpact;
+    if !enabled {
+        return StartupImpact::NotMeasured;
+    }
+    let hay = format!("{name} {command}").to_ascii_lowercase();
+    if [
+        "discord",
+        "steam",
+        "epicgames",
+        "epic games",
+        "riot",
+        "teams",
+        "slack",
+        "spotify",
+        "onedrive",
+        "dropbox",
+        "googledrive",
+        "google drive",
+        "docker",
+        "creative cloud",
+        "adobe",
+        "razer",
+        "icue",
+        "lghub",
+        "overwolf",
+        "wallpaper",
+        "geforce",
+        "nvidia",
+    ]
+    .iter()
+    .any(|kw| hay.contains(kw))
+    {
+        return StartupImpact::High;
+    }
+    if [
+        "chrome",
+        "msedge",
+        "firefox",
+        "brave",
+        "update",
+        "updater",
+        "helper",
+        "electron",
+        "node",
+        "tray",
+        "tailscale",
+        "syncthing",
+    ]
+    .iter()
+    .any(|kw| hay.contains(kw))
+    {
+        return StartupImpact::Medium;
+    }
+    StartupImpact::Low
+}
+
+/// Best-effort publisher hint derived from executable path segments or well-known entry names.
+pub fn infer_publisher(exe_path: Option<&str>, name: &str) -> Option<String> {
+    let hay = format!("{} {}", exe_path.unwrap_or(""), name).to_ascii_lowercase();
+    let known: &[(&str, &str)] = &[
+        ("microsoft", "Microsoft Corporation"),
+        ("onedrive", "Microsoft Corporation"),
+        ("windows", "Microsoft Corporation"),
+        ("edge", "Microsoft Corporation"),
+        ("teams", "Microsoft Corporation"),
+        ("google", "Google LLC"),
+        ("chrome", "Google LLC"),
+        ("nvidia", "NVIDIA Corporation"),
+        ("amd", "AMD"),
+        ("realtek", "Realtek Semiconductor"),
+        ("intel", "Intel Corporation"),
+        ("discord", "Discord Inc."),
+        ("steam", "Valve Corporation"),
+        ("valve", "Valve Corporation"),
+        ("epic games", "Epic Games"),
+        ("spotify", "Spotify AB"),
+        ("slack", "Salesforce / Slack"),
+        ("dropbox", "Dropbox Inc."),
+        ("adobe", "Adobe Inc."),
+        ("mozilla", "Mozilla Foundation"),
+        ("firefox", "Mozilla Foundation"),
+        ("tailscale", "Tailscale Inc."),
+        ("docker", "Docker Inc."),
+        ("logitech", "Logitech"),
+        ("lghub", "Logitech"),
+        ("razer", "Razer Inc."),
+        ("corsair", "Corsair"),
+        ("icue", "Corsair"),
+        ("riot", "Riot Games"),
+        ("obs", "OBS Project"),
+        ("apple", "Apple Inc."),
+    ];
+    for (needle, publisher) in known {
+        if hay.contains(needle) {
+            return Some((*publisher).to_string());
+        }
+    }
+    None
 }

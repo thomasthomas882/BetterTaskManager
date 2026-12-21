@@ -1,5 +1,15 @@
-import { Cpu, HardDrive, MemoryStick, Monitor, Network, ArrowUpRight } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  Cpu,
+  HardDrive,
+  MemoryStick,
+  Monitor,
+  Network,
+} from "lucide-react";
 import type {
+  ActiveAlertBreach,
+  AlertMetric,
   ChartStyle,
   HistoryPoint,
   OverviewColumns,
@@ -23,6 +33,7 @@ interface OverviewPageProps {
   showChartGrid: boolean;
   overviewColumns: OverviewColumns;
   overviewWidgets: OverviewWidgets;
+  activeBreaches?: ActiveAlertBreach[];
   onInspectProcess: (pid: number) => void;
 }
 
@@ -49,8 +60,42 @@ export function OverviewPage({
   showChartGrid,
   overviewColumns,
   overviewWidgets,
+  activeBreaches = [],
   onInspectProcess,
 }: OverviewPageProps) {
+  const breachFor = (metrics: AlertMetric[]): ActiveAlertBreach | null => {
+    const matching = activeBreaches.filter((b) => metrics.includes(b.metric));
+    if (matching.length === 0) return null;
+    return matching.find((b) => b.severity === "critical") ?? matching[0];
+  };
+
+  const breachCardStyle = (breach: ActiveAlertBreach | null) => ({
+    padding: "var(--card-padding)",
+    borderColor: breach
+      ? breach.severity === "critical"
+        ? "var(--accent-danger)"
+        : "var(--accent-warn)"
+      : undefined,
+  });
+
+  const renderBreachBadge = (breach: ActiveAlertBreach | null) => {
+    if (!breach) return null;
+    const critical = breach.severity === "critical";
+    return (
+      <span
+        className={`inline-flex items-center gap-1 text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded border ${
+          critical
+            ? "bg-rose-500/15 text-rose-500 border-rose-500/40"
+            : "bg-amber-500/15 text-amber-500 border-amber-500/40"
+        }`}
+        title={breach.message}
+      >
+        <AlertTriangle className="w-3 h-3" />
+        <span>{breach.ruleName}</span>
+      </span>
+    );
+  };
+
   if (loading && !system) {
     return (
       <div className="p-6 text-sm text-[var(--text-secondary)]">
@@ -76,6 +121,10 @@ export function OverviewPage({
     .slice(0, 5);
 
   const cardStyle = { padding: "var(--card-padding)" };
+  const cpuBreach = breachFor(["cpu_total"]);
+  const memBreach = breachFor(["memory_percent"]);
+  const diskBreach = breachFor(["disk_volume_percent"]);
+  const gpuBreach = breachFor(["gpu_usage", "gpu_vram_percent"]);
 
   return (
     <div
@@ -88,12 +137,13 @@ export function OverviewPage({
         style={{ gap: "var(--grid-gap)" }}
       >
         {/* CPU Card */}
-        <section className="surface-card flex flex-col gap-3" style={cardStyle}>
+        <section className="surface-card flex flex-col gap-3" style={breachCardStyle(cpuBreach)}>
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
-              <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)] uppercase tracking-wider">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-[var(--text-secondary)] uppercase tracking-wider">
                 <Cpu className="w-3.5 h-3.5" style={{ color: "var(--accent-cpu)" }} />
                 <span>Processor (CPU)</span>
+                {renderBreachBadge(cpuBreach)}
               </div>
               <div className="text-xs text-[var(--text-muted)] mt-0.5 truncate">
                 {system.cpu.brand} • {system.cpu.physicalCores}C / {system.cpu.logicalCores}T
@@ -165,12 +215,13 @@ export function OverviewPage({
         </section>
 
         {/* Memory Card */}
-        <section className="surface-card flex flex-col gap-3" style={cardStyle}>
+        <section className="surface-card flex flex-col gap-3" style={breachCardStyle(memBreach)}>
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
-              <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)] uppercase tracking-wider">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-[var(--text-secondary)] uppercase tracking-wider">
                 <MemoryStick className="w-3.5 h-3.5" style={{ color: "var(--accent-mem)" }} />
                 <span>Memory (RAM &amp; Swap)</span>
+                {renderBreachBadge(memBreach)}
               </div>
               <div className="text-xs text-[var(--text-muted)] mt-0.5 font-mono-num">
                 {formatBytes(system.memory.usedBytes)} used of{" "}
@@ -231,12 +282,13 @@ export function OverviewPage({
 
         {/* Disk I/O & Volumes Card */}
         {overviewWidgets.showDiskCard && (
-          <section className="surface-card flex flex-col gap-3" style={cardStyle}>
+          <section className="surface-card flex flex-col gap-3" style={breachCardStyle(diskBreach)}>
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
-                <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)] uppercase tracking-wider">
+                <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-[var(--text-secondary)] uppercase tracking-wider">
                   <HardDrive className="w-3.5 h-3.5" style={{ color: "var(--accent-disk)" }} />
                   <span>Disk I/O &amp; Volumes</span>
+                  {renderBreachBadge(diskBreach)}
                 </div>
                 <div className="text-xs text-[var(--text-muted)] mt-0.5">
                   {system.disk.volumes.length} mounted volume(s)
@@ -405,11 +457,12 @@ export function OverviewPage({
 
       {/* GPU Row */}
       {overviewWidgets.showGpuSection && (
-        <section className="surface-card" style={cardStyle}>
+        <section className="surface-card" style={breachCardStyle(gpuBreach)}>
           <div className="flex items-center justify-between mb-3">
-            <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)] uppercase tracking-wider">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-[var(--text-secondary)] uppercase tracking-wider">
               <Monitor className="w-3.5 h-3.5" style={{ color: "var(--accent-gpu)" }} />
               <span>Graphics Processors (GPU)</span>
+              {renderBreachBadge(gpuBreach)}
             </div>
             {system.gpus.length === 0 && (
               <span className="text-xs text-[var(--text-muted)]">
