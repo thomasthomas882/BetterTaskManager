@@ -57,6 +57,8 @@ import {
 } from "../lib/tauri";
 import { ProcessActionModal } from "./ProcessActionModal";
 import { CoreAffinityPicker } from "./CoreAffinityPicker";
+import { AppIcon } from "./AppIcon";
+import { useAppIcons } from "../hooks/useAppIcons";
 
 type SortKey =
   | "name"
@@ -758,6 +760,11 @@ export function ProcessTablePage({
   const activeDetails = details && details.summary.pid === selectedPid ? details : null;
   const inspectSummary = selectedSummary ?? activeDetails?.summary ?? null;
 
+  useAppIcons([
+    ...visibleRows.map((r) => r.process.exePath),
+    inspectSummary?.exePath,
+  ]);
+
   return (
     <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
       {/* Main Table Pane */}
@@ -1039,6 +1046,15 @@ export function ProcessTablePage({
                             </div>
                           )}
 
+                          <AppIcon
+                            path={p.exePath}
+                            name={p.name}
+                            kind="process"
+                            isSystem={p.pid <= 4}
+                            size={16}
+                            className="mr-1.5"
+                          />
+
                           <span
                             className="font-medium text-[var(--text-primary)] truncate"
                             title={p.exePath ?? p.name}
@@ -1184,6 +1200,13 @@ export function ProcessTablePage({
           <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-start justify-between gap-2 sticky top-0 bg-[var(--bg-surface)] z-10">
             <div className="min-w-0">
               <div className="flex items-center gap-2">
+                <AppIcon
+                  path={inspectSummary?.exePath}
+                  name={inspectSummary?.name ?? `PID ${selectedPid}`}
+                  kind="process"
+                  isSystem={selectedPid <= 4}
+                  size={20}
+                />
                 <h2 className="text-sm font-semibold text-[var(--text-primary)] truncate">
                   {inspectSummary?.name ?? `PID ${selectedPid}`}
                 </h2>

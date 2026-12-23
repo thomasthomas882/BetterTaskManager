@@ -28,6 +28,8 @@ import {
   revealInFileManager,
   setStartupEntryEnabled,
 } from "../lib/tauri";
+import { AppIcon } from "./AppIcon";
+import { useAppIcons } from "../hooks/useAppIcons";
 
 type ScopeFilter = "all" | StartupScope;
 type StatusFilter = "all" | "enabled" | "disabled";
@@ -212,6 +214,8 @@ export function StartupAppsPage({
 
     return filtered;
   }, [snapshot, search, scopeFilter, statusFilter, sortKey, sortDir]);
+
+  useAppIcons(filteredEntries.map((e) => e.executablePath));
 
   const handleSort = (key: SortKey) => {
     if (sortKey === key) {
@@ -507,7 +511,13 @@ export function StartupAppsPage({
                 >
                   {/* Entry name + badges */}
                   <div className="flex flex-col min-w-0 pr-2">
-                    <div className="flex items-center gap-1.5 min-w-0">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <AppIcon
+                        path={entry.executablePath}
+                        name={entry.name}
+                        kind="startup"
+                        size={16}
+                      />
                       <span
                         className="font-medium text-[var(--text-primary)] truncate"
                         title={entry.command}

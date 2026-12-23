@@ -16,23 +16,23 @@ View changelog and past builds on **[All Releases & Release Notes](https://githu
 
 ---
 
-## Features (`v0.5.1`)
+## Features (`v0.5.2`)
 
 ### 1. Live Process & System Monitor
-- **System Overview:** Real-time telemetry and interactive SVG charts for CPU (overall + per-logical-core bars), Memory (RAM & Swap), Disk I/O & mounted volume capacities, per-interface Network throughput, GPU utilization, dedicated VRAM, and **hardware sensors** (temperature, fan %, core/memory clocks, and power draw/limit via NVML on Windows or Linux sysfs hwmon), plus clickable Top CPU / Memory consumers.
-- **Process Table & Power Tools:** Virtualized Flat and collapsible Tree views, instant search (`/`), quick filters, multi-column sorting, optional sortable `User` column, keyboard navigation, and a live **Process Inspector** (command line, working directory, parent/child tree links, scheduling priority control, per-core CPU affinity editor, **Suspend / Resume**, bottom-up **Kill Process Tree** with self/ancestor guards, and graceful/forced termination).
+- **System Overview:** Real-time telemetry and interactive SVG charts for CPU (overall + per-logical-core bars), Memory (RAM & Swap), Disk I/O & mounted volume capacities, per-interface Network throughput, GPU utilization, dedicated VRAM, and **hardware sensors** (temperature, fan %, core/memory clocks, and power draw/limit via NVML on Windows or Linux sysfs hwmon), plus clickable Top CPU / Memory consumers with native app icons.
+- **Process Table & Power Tools:** Virtualized Flat and collapsible Tree views with native executable icons, instant search (`/`), quick filters, multi-column sorting, optional sortable `User` column, keyboard navigation, and a live **Process Inspector** (command line, working directory, parent/child tree links, scheduling priority control, per-core CPU affinity editor, **Suspend / Resume**, bottom-up **Kill Process Tree** with self/ancestor guards, and graceful/forced termination).
 
 ### 2. Ports Explorer
-- Inspect active TCP/UDP listening sockets and established connections (with IPv4/IPv6 formatting, owning PID/process, state/protocol filters, **Exposed Only** toggle, native clipboard copy, **Inspect owning process**, and safe termination).
+- Inspect active TCP/UDP listening sockets and established connections (with native app icons, IPv4/IPv6 formatting, owning PID/process, state/protocol filters, **Exposed Only** toggle, native clipboard copy, **Inspect owning process**, and safe termination).
 
 ### 3. Startup Apps Manager
-- Inspect and toggle startup entries from Windows Registry Run keys (`HKCU`, `HKLM`, `WOW6432Node`) and Startup folders via Task Manager-compatible `StartupApproved` flags (plus Linux XDG autostart and macOS LaunchAgents), with **real PE `CompanyName` publisher detection**, scope/status filters, search, command copy, and file reveal.
+- Inspect and toggle startup entries from Windows Registry Run keys (`HKCU`, `HKLM`, `WOW6432Node`) and Startup folders via Task Manager-compatible `StartupApproved` flags (plus Linux XDG autostart and macOS LaunchAgents), with native app icons, **real PE `CompanyName` publisher detection**, scope/status filters, search, command copy, and file reveal.
 
 ### 4. Windows / System Services Manager
-- Enumerate system services with live state, startup type, PID jump to Processes, start/stop/restart controls, startup type editing, and built-in guards blocking destructive changes to protected core Windows services (`RpcSs`, `WinDefend`, etc.).
+- Enumerate system services with live state, binary/service icons, startup type, PID jump to Processes, start/stop/restart controls, startup type editing, and built-in guards blocking destructive changes to protected core Windows services (`RpcSs`, `WinDefend`, etc.).
 
 ### 5. Windows Scheduled Tasks Manager
-- Inspect and manage scheduled tasks (with **Hide Microsoft Tasks** filter on by default, search, state filters, live state/schedule Inspector, **Enable / Disable**, **Run Now**, and guards protecting core Windows Defender and Windows Update tasks).
+- Inspect and manage scheduled tasks (with action binary icons, **Hide Microsoft Tasks** filter on by default, search, state filters, live state/schedule Inspector, **Enable / Disable**, **Run Now**, and guards protecting core Windows Defender and Windows Update tasks).
 
 ### 6. Alerts & Resource Thresholds
 - Persistent alert rules for CPU, RAM, GPU usage, VRAM, **GPU temperature (`°C`)**, disk usage, and per-process CPU/memory with sustained-duration, cooldown, and recovery gating, sidebar unread badge, **System Overview** card breach highlights, in-app toasts, and OS desktop notifications.

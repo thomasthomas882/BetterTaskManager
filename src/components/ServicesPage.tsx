@@ -30,6 +30,8 @@ import {
   getServices,
   setServiceStartupType,
 } from "../lib/tauri";
+import { AppIcon } from "./AppIcon";
+import { useAppIcons } from "../hooks/useAppIcons";
 
 type StateFilter = "all" | "running" | "stopped";
 type StartupFilter = "all" | "automatic" | "manual" | "disabled";
@@ -329,6 +331,11 @@ export function ServicesPage({
   const totalHeight = filteredEntries.length * rowHeight;
 
   const isInspectorOpen = selectedService !== null;
+
+  useAppIcons([
+    ...visibleRows.map((s) => s.binaryPath),
+    selectedService?.binaryPath,
+  ]);
   const gridTemplate = isInspectorOpen
     ? "minmax(120px, 1.5fr) minmax(80px, 0.9fr) 74px 92px 50px 80px"
     : "minmax(180px, 1.8fr) minmax(110px, 1fr) 86px 112px 64px 94px";
@@ -523,7 +530,14 @@ export function ServicesPage({
                             : "hover:bg-[var(--bg-hover)]"
                         }`}
                       >
-                        <div className="flex items-center gap-1.5 min-w-0 pr-2">
+                        <div className="flex items-center gap-2 min-w-0 pr-2">
+                          <AppIcon
+                            path={svc.binaryPath}
+                            name={svc.displayName || svc.name}
+                            kind="service"
+                            isSystem={svc.isProtected}
+                            size={16}
+                          />
                           <span
                             className="font-medium text-[var(--text-primary)] truncate"
                             title={svc.displayName}
@@ -634,9 +648,18 @@ export function ServicesPage({
         <aside className="w-full lg:w-80 shrink-0 border-t lg:border-t-0 lg:border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] flex flex-col max-h-[45vh] lg:max-h-none overflow-y-auto">
           <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-start justify-between gap-2 sticky top-0 bg-[var(--bg-surface)] z-10">
             <div className="min-w-0">
-              <h2 className="text-sm font-semibold text-[var(--text-primary)] truncate">
-                {selectedService.displayName}
-              </h2>
+              <div className="flex items-center gap-2">
+                <AppIcon
+                  path={selectedService.binaryPath}
+                  name={selectedService.displayName || selectedService.name}
+                  kind="service"
+                  isSystem={selectedService.isProtected}
+                  size={20}
+                />
+                <h2 className="text-sm font-semibold text-[var(--text-primary)] truncate">
+                  {selectedService.displayName}
+                </h2>
+              </div>
               <div className="text-[11px] font-mono-num text-[var(--text-muted)] mt-0.5 flex flex-wrap items-center gap-1.5">
                 <span className="truncate">{selectedService.name}</span>
                 <span

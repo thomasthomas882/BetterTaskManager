@@ -25,6 +25,8 @@ import type {
 import { formatTimeShort, parseAppError } from "../lib/format";
 import { copyTextToClipboard, getOpenPorts, terminateProcess } from "../lib/tauri";
 import { ProcessActionModal } from "./ProcessActionModal";
+import { AppIcon } from "./AppIcon";
+import { useAppIcons } from "../hooks/useAppIcons";
 
 const PORTS_GRID_TEMPLATE =
   "118px 58px minmax(115px, 1.15fr) 64px minmax(165px, 1.45fr) minmax(105px, 1fr) 96px 116px";
@@ -234,6 +236,8 @@ export function PortsPage({
 
     return filtered;
   }, [snapshot, search, stateFilter, protoFilter, exposedOnly, sortKey, sortDir]);
+
+  useAppIcons(filteredEntries.map((e) => e.exePath));
 
   const handleSort = (key: SortKey) => {
     if (sortKey === key) {
@@ -632,6 +636,13 @@ export function PortsPage({
                             className="flex items-center gap-1.5 text-left font-medium text-[var(--text-primary)] hover:text-sky-400 transition-colors min-w-0 max-w-full cursor-pointer"
                             title={entry.exePath ?? entry.processName ?? `Inspect PID ${entry.pid}`}
                           >
+                            <AppIcon
+                              path={entry.exePath}
+                              name={entry.processName ?? `PID ${entry.pid}`}
+                              kind="port"
+                              isSystem={entry.pid <= 4}
+                              size={16}
+                            />
                             <span className="truncate">
                               {entry.processName ?? `PID ${entry.pid}`}
                             </span>

@@ -59,6 +59,7 @@ import {
   trashDiskItem,
 } from "../lib/tauri";
 import { Treemap } from "./Treemap";
+import { AppIcon } from "./AppIcon";
 
 type DiskSubTab = "treemap" | "cleanup";
 type ListSortKey = "name" | "size" | "items";
@@ -2043,16 +2044,19 @@ export function DiskAnalyzerPage({
                           key={`${holder.pid}-${holder.name}`}
                           className="px-3 py-2.5 flex items-center justify-between gap-3 bg-[var(--bg-elevated)]"
                         >
-                          <div className="min-w-0">
-                            <div className="font-medium text-[var(--text-primary)] truncate">
-                              {holder.name}{" "}
-                              <span className="font-mono-num text-[var(--text-muted)]">
-                                (PID {holder.pid})
-                              </span>
-                            </div>
-                            <div className="text-[11px] text-[var(--text-muted)] truncate">
-                              {holder.appType}
-                              {holder.serviceName ? ` • Service: ${holder.serviceName}` : ""}
+                          <div className="min-w-0 flex items-center gap-2.5">
+                            <AppIcon name={holder.name} kind="process" size={16} />
+                            <div className="min-w-0">
+                              <div className="font-medium text-[var(--text-primary)] truncate">
+                                {holder.name}{" "}
+                                <span className="font-mono-num text-[var(--text-muted)]">
+                                  (PID {holder.pid})
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-[var(--text-muted)] truncate">
+                                {holder.appType}
+                                {holder.serviceName ? ` • Service: ${holder.serviceName}` : ""}
+                              </div>
                             </div>
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0">

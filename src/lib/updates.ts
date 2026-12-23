@@ -1,6 +1,6 @@
 import type { UpdateCheckResult } from "../types/models";
 
-export const APP_VERSION = "0.5.1";
+export const APP_VERSION = "0.5.2";
 export const RELEASES_API_URL =
   "https://api.github.com/repos/thomasthomas882/BetterTaskManager/releases/latest";
 export const RELEASES_PAGE_URL =

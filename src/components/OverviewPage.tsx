@@ -23,6 +23,8 @@ import {
   formatRate,
 } from "../lib/format";
 import { SparklineChart } from "./SparklineChart";
+import { AppIcon } from "./AppIcon";
+import { useAppIcons } from "../hooks/useAppIcons";
 
 interface OverviewPageProps {
   system: SystemOverview | null;
@@ -63,6 +65,15 @@ export function OverviewPage({
   activeBreaches = [],
   onInspectProcess,
 }: OverviewPageProps) {
+  const topCpu = [...processes]
+    .sort((a, b) => b.cpuPercent - a.cpuPercent)
+    .slice(0, 5);
+  const topMemory = [...processes]
+    .sort((a, b) => b.memoryBytes - a.memoryBytes)
+    .slice(0, 5);
+
+  useAppIcons([...topCpu, ...topMemory].map((p) => p.exePath));
+
   const breachFor = (metrics: AlertMetric[]): ActiveAlertBreach | null => {
     const matching = activeBreaches.filter((b) => metrics.includes(b.metric));
     if (matching.length === 0) return null;
@@ -113,12 +124,6 @@ export function OverviewPage({
   }
 
   const timestamps = history.map((h) => h.timestampMs);
-  const topCpu = [...processes]
-    .sort((a, b) => b.cpuPercent - a.cpuPercent)
-    .slice(0, 5);
-  const topMemory = [...processes]
-    .sort((a, b) => b.memoryBytes - a.memoryBytes)
-    .slice(0, 5);
 
   const cardStyle = { padding: "var(--card-padding)" };
   const cpuBreach = breachFor(["cpu_total"]);
@@ -652,10 +657,17 @@ export function OverviewPage({
                   className="py-2 px-2 -mx-2 rounded flex items-center justify-between gap-3 text-left hover:bg-[var(--bg-hover)] transition-colors cursor-pointer group"
                 >
                   <div className="min-w-0 flex items-center gap-2">
+                    <AppIcon
+                      path={p.exePath}
+                      name={p.name}
+                      kind="process"
+                      isSystem={p.pid <= 4}
+                      size={16}
+                    />
                     <span className="text-xs font-medium text-[var(--text-primary)] truncate">
                       {p.name}
                     </span>
-                    <span className="text-[11px] font-mono-num text-[var(--text-muted)]">
+                    <span className="text-[11px] font-mono-num text-[var(--text-muted)] shrink-0">
                       PID {p.pid}
                     </span>
                   </div>
@@ -691,10 +703,17 @@ export function OverviewPage({
                   className="py-2 px-2 -mx-2 rounded flex items-center justify-between gap-3 text-left hover:bg-[var(--bg-hover)] transition-colors cursor-pointer group"
                 >
                   <div className="min-w-0 flex items-center gap-2">
+                    <AppIcon
+                      path={p.exePath}
+                      name={p.name}
+                      kind="process"
+                      isSystem={p.pid <= 4}
+                      size={16}
+                    />
                     <span className="text-xs font-medium text-[var(--text-primary)] truncate">
                       {p.name}
                     </span>
-                    <span className="text-[11px] font-mono-num text-[var(--text-muted)]">
+                    <span className="text-[11px] font-mono-num text-[var(--text-muted)] shrink-0">
                       PID {p.pid}
                     </span>
                   </div>

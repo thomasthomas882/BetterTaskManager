@@ -3,7 +3,6 @@ import {
   AlertCircle,
   ArrowDown,
   ArrowUp,
-  CalendarClock,
   Check,
   Copy,
   Play,
@@ -28,6 +27,8 @@ import {
   runScheduledTaskNow,
   setScheduledTaskEnabled,
 } from "../lib/tauri";
+import { AppIcon } from "./AppIcon";
+import { useAppIcons } from "../hooks/useAppIcons";
 
 type StateFilter = "all" | "ready" | "running" | "disabled";
 type SortKey = "name" | "author" | "state" | "path";
@@ -207,6 +208,11 @@ export function ScheduledTasksPage({
     Math.ceil((scrollTop + viewportHeight) / rowHeight) + OVERSCAN
   );
   const visibleRows = filteredEntries.slice(startIndex, endIndex);
+
+  useAppIcons([
+    ...visibleRows.map((t) => t.actions),
+    selectedTask?.actions,
+  ]);
   const paddingTop = startIndex * rowHeight;
 
   const gridTemplate = selectedTask
@@ -494,8 +500,14 @@ export function ScheduledTasksPage({
                             : "hover:bg-[var(--bg-hover)]"
                         }`}
                       >
-                        <div className="flex items-center gap-1.5 min-w-0 pr-2">
-                          <CalendarClock className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                        <div className="flex items-center gap-2 min-w-0 pr-2">
+                          <AppIcon
+                            path={task.actions}
+                            name={task.name}
+                            kind="task"
+                            isSystem={task.protected}
+                            size={16}
+                          />
                           <span className="font-medium text-[var(--text-primary)] truncate" title={task.name}>
                             {task.name}
                           </span>
@@ -541,6 +553,13 @@ export function ScheduledTasksPage({
           <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-start justify-between gap-2 sticky top-0 bg-[var(--bg-surface)] z-10">
             <div className="min-w-0">
               <div className="flex items-center gap-2">
+                <AppIcon
+                  path={selectedTask.actions}
+                  name={selectedTask.name}
+                  kind="task"
+                  isSystem={selectedTask.protected}
+                  size={20}
+                />
                 <h2 className="text-sm font-semibold text-[var(--text-primary)] truncate">
                   {selectedTask.name}
                 </h2>

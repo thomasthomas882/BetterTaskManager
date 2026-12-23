@@ -3,6 +3,7 @@ pub mod commands;
 pub mod disk;
 pub mod error;
 pub mod hotkeys;
+pub mod icons;
 pub mod models;
 pub mod monitor;
 pub mod platform;
@@ -20,6 +21,7 @@ use alerts::AlertEngine;
 use commands::system::AppState;
 use disk::{CleanupManager, DiskScanManager};
 use hotkeys::HotkeyManager;
+use icons::IconCache;
 use monitor::MonitorHandle;
 use power::PowerFocusManager;
 use profiles::ProfileEngine;
@@ -41,6 +43,7 @@ pub fn run() {
     let alerts = Arc::new(AlertEngine::new(Arc::clone(&config)));
     let hotkeys = Arc::new(HotkeyManager::new());
     let power_focus = Arc::new(PowerFocusManager::new(Arc::clone(&config)));
+    let icons = Arc::new(IconCache::new());
     let allow_exit = Arc::new(AtomicBool::new(false));
     let watcher_handle = Arc::clone(&profiles);
     let hotkeys_handle = Arc::clone(&hotkeys);
@@ -55,6 +58,7 @@ pub fn run() {
         alerts,
         hotkeys,
         power_focus,
+        icons,
         allow_exit,
     };
 
@@ -108,6 +112,7 @@ pub fn run() {
             commands::system::get_host_info,
             commands::system::get_telemetry_snapshot,
             commands::system::copy_to_clipboard,
+            commands::system::get_app_icons,
             commands::process::get_open_ports,
             commands::process::get_process_details,
             commands::process::terminate_process,

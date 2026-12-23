@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
@@ -7,6 +8,7 @@ use crate::alerts::AlertEngine;
 use crate::disk::{CleanupManager, DiskScanManager};
 use crate::error::AppError;
 use crate::hotkeys::HotkeyManager;
+use crate::icons::IconCache;
 use crate::models::{AlertSeverity, HostInfo, TelemetrySnapshot};
 use crate::monitor::MonitorHandle;
 use crate::power::PowerFocusManager;
@@ -22,6 +24,7 @@ pub struct AppState {
     pub alerts: Arc<AlertEngine>,
     pub hotkeys: Arc<HotkeyManager>,
     pub power_focus: Arc<PowerFocusManager>,
+    pub icons: Arc<IconCache>,
     pub allow_exit: Arc<AtomicBool>,
 }
 
@@ -73,4 +76,18 @@ pub async fn copy_to_clipboard(text: String) -> Result<(), AppError> {
             message: format!("Clipboard write task failed: {err}"),
             code: None,
         })?
+}
+
+#[tauri::command]
+pub async fn get_app_icons(
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+) -> Result<HashMap<String, Option<String>>, AppError> {
+    let icons = Arc::clone(&state.icons);
+    tokio::task::spawn_blocking(move || icons.get_batch(paths))
+        .await
+        .map_err(|err| AppError::OsError {
+            message: format!("Icon extraction task failed: {err}"),
+            code: None,
+        })
 }

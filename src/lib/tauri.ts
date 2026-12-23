@@ -2808,3 +2808,73 @@ export async function runScheduledTaskNow(
     message: `Started scheduled task '${name}'.`,
   };
 }
+
+// ---------------------------------------------------------------------------
+// v0.5.2: Native Application Icons IPC + Demo SVG Preview Badges
+// ---------------------------------------------------------------------------
+
+function makeDemoSvgIcon(bg: string, label: string, fg = "#ffffff"): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="${bg}"/><text x="16" y="21" text-anchor="middle" font-family="Inter,Segoe UI,Arial,sans-serif" font-size="${label.length > 2 ? 10 : 12}" font-weight="700" fill="${fg}">${label}</text></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+const DEMO_ICON_RULES: Array<{ match: string; bg: string; label: string; fg?: string }> = [
+  { match: "bettertaskmanager", bg: "#0284c7", label: "BT" },
+  { match: "better-task-manager", bg: "#0284c7", label: "BT" },
+  { match: "code.exe", bg: "#0078d4", label: "VS" },
+  { match: "chrome.exe", bg: "#1a73e8", label: "Ch" },
+  { match: "googleupdate", bg: "#1a73e8", label: "G" },
+  { match: "googledrive", bg: "#0f9d58", label: "GD" },
+  { match: "google", bg: "#1a73e8", label: "G" },
+  { match: "brave", bg: "#fb542b", label: "Br" },
+  { match: "discord", bg: "#5865f2", label: "D" },
+  { match: "steam", bg: "#1b2838", label: "St" },
+  { match: "tailscale", bg: "#1e293b", label: "TS" },
+  { match: "nvidia", bg: "#76b900", label: "NV", fg: "#0b1100" },
+  { match: "nvtmrep", bg: "#76b900", label: "NV", fg: "#0b1100" },
+  { match: "adobe", bg: "#ff0000", label: "Ad" },
+  { match: "onedrive", bg: "#0364b8", label: "OD" },
+  { match: "teams", bg: "#5059c9", label: "T" },
+  { match: "epic", bg: "#202020", label: "EG" },
+  { match: "riot", bg: "#d13639", label: "R" },
+  { match: "lghub", bg: "#00b8fc", label: "LG", fg: "#021824" },
+  { match: "spotify", bg: "#1db954", label: "Sp", fg: "#041c0d" },
+  { match: "explorer.exe", bg: "#eab308", label: "Ex", fg: "#1c1917" },
+  { match: "powershell", bg: "#012456", label: "PS" },
+  { match: "rust-analyzer", bg: "#dea584", label: "ra", fg: "#1f130d" },
+  { match: "cargo", bg: "#b45309", label: "Cg" },
+];
+
+const DEMO_FALLBACK_ONLY = [
+  "svchost.exe",
+  "services.exe",
+  "msmpeng.exe",
+  "ntoskrnl.exe",
+  "registry",
+  "wsqmcons.exe",
+  "sc.exe",
+  "mpcmdrun.exe",
+];
+
+function demoIconForPath(raw: string): string | null {
+  const lc = raw.toLowerCase();
+  if (DEMO_FALLBACK_ONLY.some((tok) => lc.includes(tok))) {
+    return null;
+  }
+  const hit = DEMO_ICON_RULES.find((rule) => lc.includes(rule.match));
+  return hit ? makeDemoSvgIcon(hit.bg, hit.label, hit.fg) : null;
+}
+
+export async function getAppIcons(
+  paths: string[]
+): Promise<Record<string, string | null>> {
+  if (paths.length === 0) return {};
+  if (isTauriRuntime()) {
+    return invoke<Record<string, string | null>>("get_app_icons", { paths });
+  }
+  const out: Record<string, string | null> = {};
+  for (const p of paths) {
+    out[p] = demoIconForPath(p);
+  }
+  return out;
+}
