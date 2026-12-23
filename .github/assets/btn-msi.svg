@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="280" height="76" viewBox="0 0 280 76" role="img" aria-label="Download MSI Installer .msi — Windows Installer package">
+  <defs>
+    <linearGradient id="bg-bm" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#141b26"/>
+      <stop offset="100%" stop-color="#0c1118"/>
+    </linearGradient>
+    <linearGradient id="sheen-bm" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0"/>
+      <stop offset="50%" stop-color="#f59e0b" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="clip-bm">
+      <rect x="0" y="0" width="280" height="76" rx="12"/>
+    </clipPath>
+  </defs>
+  <style>
+    .s { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+    @keyframes sweep-bm {
+      0% { transform: translateX(-140px); }
+      38%, 100% { transform: translateX(360px); }
+    }
+    .sheen { animation: sweep-bm 5s ease-in-out infinite 3.2s; }
+    @media (prefers-reduced-motion: reduce) {
+      .sheen { animation: none; opacity: 0; }
+    }
+  </style>
+  <g clip-path="url(#clip-bm)">
+    <rect width="280" height="76" rx="12" fill="url(#bg-bm)"/>
+    <rect x="0" y="0" width="280" height="3.5" fill="#f59e0b"/>
+
+    <!-- Icon badge -->
+    <g transform="translate(16, 17)">
+      <rect width="42" height="42" rx="10" fill="#2a1f0f" stroke="#f59e0b" stroke-opacity="0.45" stroke-width="1"/>
+      <rect x="12" y="13" width="18" height="16" rx="2.5" fill="none" stroke="#f59e0b" stroke-width="2"/>
+      <line x1="12" y1="18.5" x2="30" y2="18.5" stroke="#f59e0b" stroke-width="1.8"/>
+      <circle cx="16.5" cy="24" r="1.6" fill="#f59e0b"/>
+      <line x1="20.5" y1="24" x2="26.5" y2="24" stroke="#f59e0b" stroke-width="1.8" stroke-linecap="round"/>
+    </g>
+
+    <!-- Labels -->
+    <text x="70" y="34" class="s" font-size="16" font-weight="700" fill="#f1f5f9">MSI Installer .msi</text>
+    <text x="70" y="54" class="s" font-size="12" fill="#94a3b8">Windows Installer package</text>
+
+    <!-- Sheen sweep -->
+    <g class="sheen">
+      <polygon points="0,0 56,0 24,76 -32,76" fill="url(#sheen-bm)"/>
+    </g>
+
+    <rect x="0.75" y="0.75" width="278.5" height="74.5" rx="11.25" fill="none" stroke="#3f311b" stroke-width="1.5"/>
+  </g>
+</svg>
