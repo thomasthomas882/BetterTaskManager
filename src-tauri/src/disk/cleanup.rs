@@ -399,4 +399,302 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn scans_dev_artifacts_without_descending_into_matches() {
+        let dir = std::env::temp_dir().join(format!("btm_dev_art_{}", Uuid::new_v4()));
+        let app_nm = dir.join("my-web-app").join("node_modules");
+        let nested_nm = app_nm.join("pkg").join("node_modules");
+        let rust_target = dir.join("my-rust-app").join("target");
+        let fake_target = dir.join("notes").join("target");
+        let web_dist = dir.join("my-web-app").join("dist");
+
+        fs::create_dir_all(&nested_nm).unwrap();
+        fs::create_dir_all(&rust_target).unwrap();
+        fs::create_dir_all(&fake_target).unwrap();
+        fs::create_dir_all(&web_dist).unwrap();
+
+        fs::write(dir.join("my-web-app").join("package.json"), "{}").unwrap();
+        fs::write(dir.join("my-rust-app").join("Cargo.toml"), "[package]").unwrap();
+        fs::write(app_nm.join("index.js"), vec![1u8; 2048]).unwrap();
+        fs::write(nested_nm.join("inner.js"), vec![2u8; 1024]).unwrap();
+        fs::write(rust_target.join("app.bin"), vec![3u8; 4096]).unwrap();
+        fs::write(web_dist.join("bundle.js"), vec![4u8; 512]).unwrap();
+        fs::write(fake_target.join("not_rust.txt"), vec![5u8; 8192]).unwrap();
+
+        let res = scan_dev_artifacts(&dir.to_string_lossy()).expect("scan");
+        assert_eq!(res.entries.len(), 3);
+        assert_eq!(res.entries[0].kind, "target");
+        assert_eq!(res.entries[0].size_bytes, 4096);
+        assert_eq!(res.entries[1].kind, "node_modules");
+        assert_eq!(res.entries[1].size_bytes, 3072);
+        assert_eq!(res.entries[2].kind, "dist");
+        assert_eq!(res.entries[2].size_bytes, 512);
+        assert_eq!(res.total_bytes, 7680);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+pub fn get_cleanup_presets() -> Vec<crate::models::CleanupPreset> {
+    use crate::models::CleanupPreset;
+    let mut presets = Vec::new();
+
+    #[cfg(target_os = "windows")]
+    {
+        let local_app = std::env::var("LOCALAPPDATA").unwrap_or_default();
+        let temp_dir = std::env::temp_dir().to_string_lossy().into_owned();
+        let defs: Vec<(&str, &str, &str, &str, String, Vec<&str>, Option<u32>)> = vec![
+            (
+                "win_user_temp",
+                "User Temp Files",
+                "Temporary files and installers inside your Windows user TEMP directory older than 3 days.",
+                "System",
+                temp_dir,
+                vec!["tmp", "log", "bak", "old"],
+                Some(3),
+            ),
+            (
+                "win_crash_dumps",
+                "Windows Crash Dumps",
+                "Application crash dump (.dmp) files saved under LocalAppData.",
+                "System",
+                format!(r"{local_app}\CrashDumps"),
+                vec!["dmp", "hdmp", "mdmp"],
+                Some(0),
+            ),
+            (
+                "nvidia_dxcache",
+                "NVIDIA DX Shader Cache",
+                "Rebuilt automatically by the NVIDIA driver when games launch.",
+                "GPU Cache",
+                format!(r"{local_app}\NVIDIA\DXCache"),
+                vec![],
+                Some(7),
+            ),
+            (
+                "nvidia_glcache",
+                "NVIDIA GL Shader Cache",
+                "OpenGL/Vulkan shader cache rebuilt automatically on demand.",
+                "GPU Cache",
+                format!(r"{local_app}\NVIDIA\GLCache"),
+                vec![],
+                Some(7),
+            ),
+            (
+                "directx_cache",
+                "DirectX Shader Cache",
+                "Cached Direct3D shaders (D3DSCache) safe to clear when bloated.",
+                "GPU Cache",
+                format!(r"{local_app}\D3DSCache"),
+                vec![],
+                Some(7),
+            ),
+            (
+                "chrome_cache",
+                "Google Chrome Cache",
+                "Default profile HTTP cache (does not remove bookmarks, history, or logins).",
+                "Browser",
+                format!(r"{local_app}\Google\Chrome\User Data\Default\Cache\Cache_Data"),
+                vec![],
+                Some(7),
+            ),
+            (
+                "edge_cache",
+                "Microsoft Edge Cache",
+                "Default profile HTTP cache (does not remove bookmarks, history, or logins).",
+                "Browser",
+                format!(r"{local_app}\Microsoft\Edge\User Data\Default\Cache\Cache_Data"),
+                vec![],
+                Some(7),
+            ),
+            (
+                "brave_cache",
+                "Brave Browser Cache",
+                "Default profile HTTP cache (does not remove bookmarks, history, or logins).",
+                "Browser",
+                format!(r"{local_app}\BraveSoftware\Brave-Browser\User Data\Default\Cache\Cache_Data"),
+                vec![],
+                Some(7),
+            ),
+        ];
+
+        for (id, name, desc, cat, path, exts, age) in defs {
+            let exists = !path.trim().is_empty() && Path::new(&path).is_dir();
+            presets.push(CleanupPreset {
+                id: id.to_string(),
+                name: name.to_string(),
+                description: desc.to_string(),
+                category: cat.to_string(),
+                target_path: path,
+                exists,
+                recursive: true,
+                extensions: exts.into_iter().map(String::from).collect(),
+                min_age_days: age,
+                min_size_bytes: None,
+                skip_locked: true,
+            });
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let defs = vec![
+            (
+                "unix_tmp",
+                "System /tmp Files",
+                "Old temporary files inside /tmp older than 3 days.",
+                "System",
+                "/tmp".to_string(),
+                vec!["tmp", "log"],
+                Some(3),
+            ),
+            (
+                "unix_cache",
+                "User ~/.cache",
+                "Cached application files older than 14 days inside ~/.cache.",
+                "Cache",
+                format!("{home}/.cache"),
+                vec![],
+                Some(14),
+            ),
+        ];
+        for (id, name, desc, cat, path, exts, age) in defs {
+            let exists = !path.trim().is_empty() && Path::new(&path).is_dir();
+            presets.push(CleanupPreset {
+                id: id.to_string(),
+                name: name.to_string(),
+                description: desc.to_string(),
+                category: cat.to_string(),
+                target_path: path,
+                exists,
+                recursive: true,
+                extensions: exts.into_iter().map(String::from).collect(),
+                min_age_days: age,
+                min_size_bytes: None,
+                skip_locked: true,
+            });
+        }
+    }
+
+    presets
+}
+
+pub fn scan_dev_artifacts(root_path: &str) -> Result<crate::models::DevArtifactsScanResult, AppError> {
+    use crate::models::{DevArtifactEntry, DevArtifactsScanResult};
+    use rayon::prelude::*;
+
+    let root = CleanupManager::validate_target_dir(root_path)?;
+    let mut scanned_dirs: u64 = 0;
+    let mut found: Vec<(PathBuf, String, String)> = Vec::new();
+    let mut stack: Vec<(PathBuf, usize)> = vec![(root.clone(), 0)];
+    const MAX_DEPTH: usize = 7;
+
+    while let Some((dir, depth)) = stack.pop() {
+        scanned_dirs += 1;
+        if depth > MAX_DEPTH {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry_res in entries.flatten() {
+            let Ok(ft) = entry_res.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() || !ft.is_dir() {
+                continue;
+            }
+            let name = entry_res.file_name().to_string_lossy().into_owned();
+            let path = entry_res.path();
+
+            let matched_kind = match name.as_str() {
+                "node_modules" => Some("node_modules"),
+                ".next" => Some(".next"),
+                "__pycache__" => Some("__pycache__"),
+                ".pytest_cache" => Some(".pytest_cache"),
+                "target" if dir.join("Cargo.toml").is_file() => Some("target"),
+                "dist" if dir.join("package.json").is_file() => Some("dist"),
+                _ => None,
+            };
+
+            if let Some(kind) = matched_kind {
+                let project_name = dir
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| dir.to_string_lossy().into_owned());
+                found.push((path, kind.to_string(), project_name));
+                // Do not descend inside matched build artifact directories.
+                continue;
+            }
+
+            if name == ".git" || name == ".hg" || name == ".svn" || name.starts_with('$') {
+                continue;
+            }
+            stack.push((path, depth + 1));
+        }
+    }
+
+    let mut entries: Vec<DevArtifactEntry> = found
+        .into_par_iter()
+        .map(|(path, kind, project_name)| {
+            let (size_bytes, file_count) = compute_dir_size(&path);
+            let modified_epoch_secs = fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            DevArtifactEntry {
+                path: clean_path_string(&path),
+                kind,
+                project_name,
+                size_bytes,
+                file_count,
+                modified_epoch_secs,
+            }
+        })
+        .collect();
+
+    entries.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+    if entries.len() > 200 {
+        entries.truncate(200);
+    }
+    let total_bytes: u64 = entries.iter().map(|e| e.size_bytes).fold(0u64, u64::saturating_add);
+
+    Ok(DevArtifactsScanResult {
+        root_path: clean_path_string(&root),
+        scanned_dirs,
+        total_bytes,
+        entries,
+    })
+}
+
+fn compute_dir_size(root: &Path) -> (u64, u64) {
+    let mut size: u64 = 0;
+    let mut files: u64 = 0;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for item in rd.flatten() {
+            let Ok(ft) = item.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                stack.push(item.path());
+            } else if ft.is_file() {
+                files += 1;
+                if let Ok(m) = item.metadata() {
+                    size = size.saturating_add(m.len());
+                }
+            }
+        }
+    }
+    (size, files)
 }

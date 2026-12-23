@@ -218,6 +218,7 @@ impl AlertEngine {
 fn metric_unit(metric: AlertMetric) -> &'static str {
     match metric {
         AlertMetric::ProcessMemoryMb => " MB",
+        AlertMetric::GpuTempC => "°C",
         _ => "%",
     }
 }
@@ -264,6 +265,23 @@ fn measure_rule(rule: &AlertRule, snapshot: &TelemetrySnapshot) -> Option<(f64, 
                         if best.as_ref().map(|(b, _)| pct > *b).unwrap_or(true) {
                             best = Some((pct, Some(gpu.name.clone())));
                         }
+                    }
+                }
+            }
+            best
+        }
+        AlertMetric::GpuTempC => {
+            let mut best: Option<(f64, Option<String>)> = None;
+            for gpu in &snapshot.system.gpus {
+                if let Some(f) = &filter_lc {
+                    if !gpu.name.to_ascii_lowercase().contains(f) {
+                        continue;
+                    }
+                }
+                if let Some(temp) = gpu.temperature_c {
+                    let val = temp as f64;
+                    if best.as_ref().map(|(b, _)| val > *b).unwrap_or(true) {
+                        best = Some((val, Some(gpu.name.clone())));
                     }
                 }
             }
@@ -326,6 +344,7 @@ fn format_alert_message(rule: &AlertRule, observed: f64, target: Option<&str>) -
         AlertMetric::MemoryPercent => "Memory usage",
         AlertMetric::GpuUsage => "GPU usage",
         AlertMetric::GpuVramPercent => "GPU VRAM",
+        AlertMetric::GpuTempC => "GPU temperature",
         AlertMetric::DiskVolumePercent => "Disk usage",
         AlertMetric::ProcessCpu => "Process CPU",
         AlertMetric::ProcessMemoryMb => "Process memory",
@@ -418,6 +437,12 @@ mod tests {
                     usage_percent: Some(50.0),
                     used_memory_bytes: Some(900),
                     total_memory_bytes: Some(1000),
+                    temperature_c: Some(85.0),
+                    fan_speed_percent: Some(62),
+                    core_clock_mhz: Some(2610),
+                    memory_clock_mhz: Some(14000),
+                    power_draw_watts: Some(210.0),
+                    power_limit_watts: Some(300.0),
                 }],
             },
             processes: vec![ProcessSummary {
@@ -528,6 +553,26 @@ mod tests {
         assert!(!engine.status().active_breaches.is_empty());
         engine.set_enabled(false);
         assert!(engine.status().active_breaches.is_empty());
+
+        // GpuTempC alert metric triggers with °C formatting
+        let _rule_gpu_temp = store
+            .upsert_alert_rule(AlertRule {
+                name: "Hot GPU".to_string(),
+                enabled: true,
+                metric: AlertMetric::GpuTempC,
+                threshold: 80.0,
+                duration_secs: 0,
+                cooldown_secs: 60,
+                ..AlertRule::default()
+            })
+            .expect("gpu temp rule");
+        engine.set_enabled(true);
+        let temp_fired = engine.evaluate_snapshot_at(&make_snapshot(20.0, 40.0, 95.0, "node.exe", 512), 70_000);
+        let gpu_ev = temp_fired
+            .iter()
+            .find(|(ev, _)| ev.rule_name == "Hot GPU")
+            .expect("gpu temp event");
+        assert!(gpu_ev.0.message.contains("85.0°C"));
 
         if let Some(parent) = store.path().parent() {
             let _ = std::fs::remove_dir_all(parent);

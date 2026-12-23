@@ -166,6 +166,8 @@ pub struct SystemMonitor {
     #[cfg(target_os = "windows")]
     win_gpu_vram: Option<platform::WinGpuVramMonitor>,
     #[cfg(target_os = "windows")]
+    win_nvml: Option<platform::WinNvmlMonitor>,
+    #[cfg(target_os = "windows")]
     win_network: platform::WinNetworkMonitor,
 }
 
@@ -216,6 +218,8 @@ impl SystemMonitor {
         #[cfg(target_os = "windows")]
         let win_gpu_vram = platform::WinGpuVramMonitor::new();
         #[cfg(target_os = "windows")]
+        let win_nvml = platform::WinNvmlMonitor::new();
+        #[cfg(target_os = "windows")]
         let win_network = platform::WinNetworkMonitor::new();
 
         // Warmup baseline so initial CPU/disk/network diffs are meaningful on the first UI sample.
@@ -234,6 +238,8 @@ impl SystemMonitor {
             has_sampled: false,
             #[cfg(target_os = "windows")]
             win_gpu_vram,
+            #[cfg(target_os = "windows")]
+            win_nvml,
             #[cfg(target_os = "windows")]
             win_network,
         })
@@ -560,6 +566,14 @@ impl SystemMonitor {
             .as_mut()
             .map(|m| m.sample())
             .unwrap_or_default();
+        #[cfg(target_os = "windows")]
+        let win_nvml_samples = self
+            .win_nvml
+            .as_ref()
+            .map(|m| m.sample())
+            .unwrap_or_default();
+        #[cfg(target_os = "linux")]
+        let linux_gpu_sensors = platform::read_linux_gpu_sensors();
 
         let gpus = self
             .gpus
@@ -567,6 +581,36 @@ impl SystemMonitor {
             .map(|list| {
                 list.iter()
                     .map(|g| {
+                        let gpu_name = g
+                            .model()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("Unknown GPU")
+                            .to_string();
+
+                        #[cfg(target_os = "windows")]
+                        let nvml_match = {
+                            let pci = g.pci();
+                            let name_lc = gpu_name.to_ascii_lowercase();
+                            win_nvml_samples
+                                .iter()
+                                .find(|s| s.pci_bus == pci.bus as u32 && s.pci_device == pci.device as u32)
+                                .or_else(|| {
+                                    win_nvml_samples.iter().find(|s| {
+                                        !s.name.is_empty()
+                                            && (name_lc.contains(&s.name.to_ascii_lowercase())
+                                                || s.name.to_ascii_lowercase().contains(&name_lc))
+                                    })
+                                })
+                                .or_else(|| {
+                                    if list.len() == 1 && win_nvml_samples.len() == 1 {
+                                        win_nvml_samples.first()
+                                    } else {
+                                        None
+                                    }
+                                })
+                        };
+
                         #[cfg(target_os = "windows")]
                         let used_memory_bytes = {
                             let pci = g.pci();
@@ -581,27 +625,65 @@ impl SystemMonitor {
                                         None
                                     }
                                 })
+                                .or_else(|| nvml_match.and_then(|s| s.used_memory_bytes))
                                 .or_else(|| g.used_memory())
                         };
                         #[cfg(not(target_os = "windows"))]
                         let used_memory_bytes = g.used_memory();
 
+                        #[cfg(target_os = "windows")]
+                        let (usage_percent, total_memory_bytes, temperature_c, fan_speed_percent, core_clock_mhz, memory_clock_mhz, power_draw_watts, power_limit_watts) = (
+                            g.usage().map(|v| v.clamp(0.0, 100.0)).or_else(|| nvml_match.and_then(|s| s.usage_percent)),
+                            g.total_memory().or_else(|| nvml_match.and_then(|s| s.total_memory_bytes)),
+                            nvml_match.and_then(|s| s.temperature_c),
+                            nvml_match.and_then(|s| s.fan_speed_percent),
+                            nvml_match.and_then(|s| s.core_clock_mhz),
+                            nvml_match.and_then(|s| s.memory_clock_mhz),
+                            nvml_match.and_then(|s| s.power_draw_watts),
+                            nvml_match.and_then(|s| s.power_limit_watts),
+                        );
+
+                        #[cfg(target_os = "linux")]
+                        let (usage_percent, total_memory_bytes, temperature_c, fan_speed_percent, core_clock_mhz, memory_clock_mhz, power_draw_watts, power_limit_watts) = (
+                            g.usage().map(|v| v.clamp(0.0, 100.0)),
+                            g.total_memory(),
+                            linux_gpu_sensors.as_ref().and_then(|s| s.temperature_c),
+                            linux_gpu_sensors.as_ref().and_then(|s| s.fan_speed_percent),
+                            None,
+                            None,
+                            linux_gpu_sensors.as_ref().and_then(|s| s.power_draw_watts),
+                            None,
+                        );
+
+                        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+                        let (usage_percent, total_memory_bytes, temperature_c, fan_speed_percent, core_clock_mhz, memory_clock_mhz, power_draw_watts, power_limit_watts) = (
+                            g.usage().map(|v| v.clamp(0.0, 100.0)),
+                            g.total_memory(),
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                        );
+
                         GpuInfo {
-                            name: g
-                                .model()
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .unwrap_or("Unknown GPU")
-                                .to_string(),
+                            name: gpu_name,
                             vendor: g
                                 .vendor()
                                 .map(str::trim)
                                 .filter(|s| !s.is_empty())
                                 .unwrap_or("Unknown")
                                 .to_string(),
-                            usage_percent: g.usage().map(|v| v.clamp(0.0, 100.0)),
+                            usage_percent,
                             used_memory_bytes,
-                            total_memory_bytes: g.total_memory(),
+                            total_memory_bytes,
+                            temperature_c,
+                            fan_speed_percent,
+                            core_clock_mhz,
+                            memory_clock_mhz,
+                            power_draw_watts,
+                            power_limit_watts,
                         }
                     })
                     .collect()

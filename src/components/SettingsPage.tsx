@@ -3,10 +3,13 @@ import {
   Check,
   Copy,
   Download,
+  ExternalLink,
   Info,
+  Keyboard,
   LayoutGrid,
   Palette,
   PictureInPicture2,
+  RefreshCw,
   RotateCcw,
   Shield,
   SlidersHorizontal,
@@ -20,6 +23,7 @@ import type {
   CornerRadiusStyle,
   CustomColors,
   HostInfo,
+  HotkeyStatus,
   OverviewColumns,
   OverviewWidgets,
   ProcessColumnVisibility,
@@ -30,9 +34,16 @@ import type {
   ThemePreference,
   UiDensity,
   UnitSystem,
+  UpdateCheckResult,
 } from "../types/models";
-import { copyTextToClipboard, setHudAlwaysOnTop } from "../lib/tauri";
+import {
+  copyTextToClipboard,
+  getHotkeyStatus,
+  openExternalUrl,
+  setHudAlwaysOnTop,
+} from "../lib/tauri";
 import { formatBytes, formatTimeShort } from "../lib/format";
+import { APP_VERSION, checkForAppUpdate } from "../lib/updates";
 import {
   ACCENT_SWATCHES,
   DEFAULT_CUSTOM_COLORS,
@@ -49,6 +60,9 @@ interface SettingsPageProps {
   config: AppConfig;
   hostInfo: HostInfo | null;
   miniHudVisible?: boolean;
+  updateResult?: UpdateCheckResult | null;
+  onUpdateResult?: (result: UpdateCheckResult) => void;
+  onRestartAsAdmin?: () => void;
   onToggleMiniHud?: () => void;
   onSaveSettings: (next: AppSettings) => Promise<AppConfig>;
   onPatchSettings: (partial: Partial<AppSettings>) => Promise<AppConfig>;
@@ -181,6 +195,9 @@ export function SettingsPage({
   config,
   hostInfo,
   miniHudVisible = false,
+  updateResult: externalUpdateResult = null,
+  onUpdateResult,
+  onRestartAsAdmin,
   onToggleMiniHud,
   onSaveSettings,
   onPatchSettings,
@@ -197,6 +214,72 @@ export function SettingsPage({
   const [importText, setImportText] = useState("");
   const [importError, setImportError] = useState<string | null>(null);
   const [confirmResetAll, setConfirmResetAll] = useState(false);
+  const [hotkeyStatus, setHotkeyStatus] = useState<HotkeyStatus | null>(null);
+  const [hotkeyMainDraft, setHotkeyMainDraft] = useState(settings.hotkeyShowMain);
+  const [hotkeyHudDraft, setHotkeyHudDraft] = useState(settings.hotkeyToggleHud);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [localUpdateResult, setLocalUpdateResult] =
+    useState<UpdateCheckResult | null>(externalUpdateResult);
+
+  const updateResult = externalUpdateResult ?? localUpdateResult;
+
+  useEffect(() => {
+    setHotkeyMainDraft(settings.hotkeyShowMain);
+  }, [settings.hotkeyShowMain]);
+
+  useEffect(() => {
+    setHotkeyHudDraft(settings.hotkeyToggleHud);
+  }, [settings.hotkeyToggleHud]);
+
+  const refreshHotkeyStatus = async () => {
+    try {
+      const st = await getHotkeyStatus();
+      setHotkeyStatus(st);
+    } catch {
+      // ignore transient error
+    }
+  };
+
+  useEffect(() => {
+    if (subTab === "behavior") {
+      void refreshHotkeyStatus();
+    }
+  }, [subTab]);
+
+  const handleSaveHotkey = async (
+    key: "hotkeyShowMain" | "hotkeyToggleHud",
+    raw: string
+  ) => {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      onNotify("error", "Hotkey cannot be empty");
+      return;
+    }
+    await patch({ [key]: trimmed }, "Global hotkey updated");
+    window.setTimeout(() => void refreshHotkeyStatus(), 250);
+  };
+
+  const handleCheckUpdates = async () => {
+    setCheckingUpdate(true);
+    try {
+      const res = await checkForAppUpdate();
+      setLocalUpdateResult(res);
+      onUpdateResult?.(res);
+      if (res.error) {
+        onNotify("error", "Update check failed", res.error);
+      } else if (res.updateAvailable && res.latestVersion) {
+        onNotify(
+          "success",
+          `Update available: v${res.latestVersion}`,
+          "Open the download links inside App Updates."
+        );
+      } else {
+        onNotify("success", "Up to date", `Running Better Task Manager v${APP_VERSION}`);
+      }
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
 
   const resolvedMode = useMemo<"dark" | "light">(() => {
     if (settings.theme === "light") return "light";
@@ -1020,6 +1103,7 @@ export function SettingsPage({
                 <option value="ports">Ports Explorer</option>
                 <option value="startup">Startup Apps</option>
                 <option value="services">Windows Services</option>
+                <option value="tasks">Scheduled Tasks</option>
                 <option value="alerts">Alerts &amp; Thresholds</option>
                 <option value="disk">Disk Analyzer</option>
                 <option value="profiles">Performance Profiles</option>
@@ -1388,6 +1472,20 @@ export function SettingsPage({
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
               <ToggleRow
+                label="Launch at Windows Login"
+                description="Register Better Task Manager to start automatically when you sign in"
+                checked={settings.launchAtLogin}
+                onChange={(checked) => void patch({ launchAtLogin: checked })}
+              />
+              <ToggleRow
+                label="Start Minimized to Tray"
+                description="Launch silently in the system tray without popping open the main window"
+                checked={settings.startMinimizedToTray}
+                onChange={(checked) =>
+                  void patch({ startMinimizedToTray: checked })
+                }
+              />
+              <ToggleRow
                 label="Minimize to System Tray on Close"
                 description="Hide main window to the tray instead of exiting (quit via tray menu)"
                 checked={settings.minimizeToTray}
@@ -1454,6 +1552,260 @@ export function SettingsPage({
                 onChange={(checked) => void patch({ hudShowDisk: checked })}
               />
             </div>
+          </section>
+
+          {/* Global Hotkeys */}
+          <section
+            className="surface-card flex flex-col gap-4"
+            style={{ padding: "var(--card-padding)" }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Keyboard className="w-4 h-4 text-accent" />
+                <div>
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                    Global Hotkeys
+                  </h3>
+                  <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                    System-wide Windows shortcuts to summon the main window or toggle the Mini HUD overlay from any app or game.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => void refreshHotkeyStatus()}
+                className="h-7 px-2.5 rounded-md text-[11px] font-medium inline-flex items-center gap-1 border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>Refresh Status</span>
+              </button>
+            </div>
+
+            <ToggleRow
+              label="Enable Global Hotkeys"
+              description="Register keyboard shortcuts globally while Better Task Manager runs"
+              checked={settings.globalHotkeysEnabled}
+              onChange={(checked) => {
+                void patch({ globalHotkeysEnabled: checked }).then(() =>
+                  window.setTimeout(() => void refreshHotkeyStatus(), 250)
+                );
+              }}
+            />
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+              <div className="p-3 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex flex-col gap-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-[var(--text-primary)]">
+                    Show / Focus Main Window
+                  </span>
+                  {hotkeyStatus && (
+                    <span
+                      className={`text-[10px] px-1.5 py-0.5 rounded border font-medium ${
+                        hotkeyStatus.showMainActive
+                          ? "bg-emerald-500/12 text-emerald-500 border-emerald-500/30"
+                          : "bg-slate-500/12 text-[var(--text-muted)] border-[var(--border-subtle)]"
+                      }`}
+                    >
+                      {hotkeyStatus.showMainActive
+                        ? "Registered"
+                        : hotkeyStatus.enabled
+                          ? "Inactive"
+                          : "Disabled"}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={hotkeyMainDraft}
+                    onChange={(e) => setHotkeyMainDraft(e.target.value)}
+                    placeholder="Ctrl+Alt+M"
+                    className="flex-1 min-w-0 h-8 px-2.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] font-mono-num text-[var(--text-primary)] focus-accent"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveHotkey("hotkeyShowMain", hotkeyMainDraft)}
+                    className="h-8 px-3 rounded text-xs font-medium btn-primary cursor-pointer shrink-0"
+                  >
+                    Apply
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-1.5 text-[10px]">
+                  {["Ctrl+Alt+M", "Ctrl+Shift+Esc", "Ctrl+Alt+T"].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setHotkeyMainDraft(preset)}
+                      className="px-2 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)] font-mono-num cursor-pointer"
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+                {hotkeyStatus?.showMainError && (
+                  <div className="text-[11px] text-rose-500">
+                    {hotkeyStatus.showMainError}
+                  </div>
+                )}
+              </div>
+
+              <div className="p-3 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex flex-col gap-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-medium text-[var(--text-primary)]">
+                    Toggle Mini HUD Overlay
+                  </span>
+                  {hotkeyStatus && (
+                    <span
+                      className={`text-[10px] px-1.5 py-0.5 rounded border font-medium ${
+                        hotkeyStatus.toggleHudActive
+                          ? "bg-emerald-500/12 text-emerald-500 border-emerald-500/30"
+                          : "bg-slate-500/12 text-[var(--text-muted)] border-[var(--border-subtle)]"
+                      }`}
+                    >
+                      {hotkeyStatus.toggleHudActive
+                        ? "Registered"
+                        : hotkeyStatus.enabled
+                          ? "Inactive"
+                          : "Disabled"}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={hotkeyHudDraft}
+                    onChange={(e) => setHotkeyHudDraft(e.target.value)}
+                    placeholder="Ctrl+Alt+H"
+                    className="flex-1 min-w-0 h-8 px-2.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] font-mono-num text-[var(--text-primary)] focus-accent"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveHotkey("hotkeyToggleHud", hotkeyHudDraft)}
+                    className="h-8 px-3 rounded text-xs font-medium btn-primary cursor-pointer shrink-0"
+                  >
+                    Apply
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-1.5 text-[10px]">
+                  {["Ctrl+Alt+H", "Ctrl+Shift+O", "Alt+F10"].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setHotkeyHudDraft(preset)}
+                      className="px-2 py-0.5 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)] font-mono-num cursor-pointer"
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+                {hotkeyStatus?.toggleHudError && (
+                  <div className="text-[11px] text-rose-500">
+                    {hotkeyStatus.toggleHudError}
+                  </div>
+                )}
+              </div>
+            </div>
+          </section>
+
+          {/* App Updates */}
+          <section
+            className="surface-card flex flex-col gap-3"
+            style={{ padding: "var(--card-padding)" }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="flex items-center gap-2">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
+                    App Updates
+                  </h3>
+                  <span className="font-mono-num text-[11px] px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)]">
+                    v{APP_VERSION}
+                  </span>
+                  {updateResult?.updateAvailable && updateResult.latestVersion && (
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-500 font-semibold">
+                      v{updateResult.latestVersion} available
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                  Checks GitHub Releases for newer Windows portable and installer builds.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={checkingUpdate}
+                onClick={() => void handleCheckUpdates()}
+                className="h-8 px-3 rounded-md text-xs font-medium inline-flex items-center gap-1.5 border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:opacity-50 cursor-pointer"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${checkingUpdate ? "animate-spin" : ""}`}
+                />
+                <span>{checkingUpdate ? "Checking..." : "Check for Updates"}</span>
+              </button>
+            </div>
+
+            <ToggleRow
+              label="Check for Updates on Startup"
+              description="Quietly check GitHub Releases in the background when the app starts"
+              checked={settings.checkUpdatesOnStartup}
+              onChange={(checked) =>
+                void patch({ checkUpdatesOnStartup: checked })
+              }
+            />
+
+            {updateResult && (
+              <div className="p-3 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-col gap-0.5 min-w-0">
+                  {updateResult.error ? (
+                    <span className="text-amber-500">
+                      Update check failed: {updateResult.error}
+                    </span>
+                  ) : updateResult.updateAvailable ? (
+                    <span className="text-emerald-500 font-medium">
+                      Better Task Manager v{updateResult.latestVersion} is ready to download.
+                    </span>
+                  ) : (
+                    <span className="text-[var(--text-primary)] font-medium">
+                      You are on the latest version
+                      {updateResult.latestVersion ? ` (v${updateResult.latestVersion})` : ""}.
+                    </span>
+                  )}
+                  <span className="text-[11px] text-[var(--text-muted)] font-mono-num">
+                    Checked {formatTimeShort(updateResult.checkedAtMs)}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void openExternalUrl(updateResult.releaseUrl)}
+                    className="h-7 px-2.5 rounded text-[11px] font-medium inline-flex items-center gap-1 border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--border-strong)] cursor-pointer"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                    <span>Release Page</span>
+                  </button>
+                  {updateResult.portableUrl && (
+                    <button
+                      type="button"
+                      onClick={() => void openExternalUrl(updateResult.portableUrl!)}
+                      className="h-7 px-2.5 rounded text-[11px] font-medium inline-flex items-center gap-1 btn-primary cursor-pointer"
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>Portable .exe</span>
+                    </button>
+                  )}
+                  {updateResult.setupUrl && (
+                    <button
+                      type="button"
+                      onClick={() => void openExternalUrl(updateResult.setupUrl!)}
+                      className="h-7 px-2.5 rounded text-[11px] font-medium inline-flex items-center gap-1 border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-accent hover:border-[var(--accent-primary-border)] cursor-pointer"
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>Setup .exe</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
           </section>
 
           {/* Export / Import & Reset */}
@@ -1603,9 +1955,21 @@ export function SettingsPage({
               className="surface-card flex flex-col gap-3"
               style={{ padding: "var(--card-padding)" }}
             >
-              <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
-                <Shield className="w-4 h-4 text-accent" />
-                <span>Platform Capabilities &amp; Permissions</span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+                  <Shield className="w-4 h-4 text-accent" />
+                  <span>Platform Capabilities &amp; Permissions</span>
+                </div>
+                {!hostInfo.isElevated && onRestartAsAdmin && (
+                  <button
+                    type="button"
+                    onClick={onRestartAsAdmin}
+                    className="h-7 px-2.5 rounded-md text-[11px] font-semibold inline-flex items-center gap-1.5 bg-amber-500/15 border border-amber-500/40 text-amber-500 hover:bg-amber-500/25 cursor-pointer"
+                  >
+                    <Shield className="w-3.5 h-3.5" />
+                    <span>Restart as Administrator</span>
+                  </button>
+                )}
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">

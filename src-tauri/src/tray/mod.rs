@@ -83,19 +83,24 @@ pub fn update_tray_tooltip(app: &AppHandle, snapshot: &TelemetrySnapshot, enable
     let mem_total_gb = snapshot.system.memory.total_bytes as f64 / 1_073_741_824.0;
 
     let mut line = format!("CPU {cpu:.1}% | RAM {mem_pct:.1}% ({mem_used_gb:.1}/{mem_total_gb:.1} GB)");
-    if let Some(gpu_pct) = snapshot
-        .system
-        .gpus
-        .iter()
-        .filter_map(|g| g.usage_percent)
-        .next()
-    {
-        line.push_str(&format!(" | GPU {gpu_pct:.0}%"));
+    if let Some(gpu) = snapshot.system.gpus.iter().find(|g| g.usage_percent.is_some() || g.temperature_c.is_some()) {
+        if let Some(gpu_pct) = gpu.usage_percent {
+            line.push_str(&format!(" | GPU {gpu_pct:.0}%"));
+            if let Some(temp_c) = gpu.temperature_c {
+                line.push_str(&format!(" · {temp_c:.0}°C"));
+            }
+        } else if let Some(temp_c) = gpu.temperature_c {
+            line.push_str(&format!(" | GPU {temp_c:.0}°C"));
+        }
     }
 
     let mut tooltip = format!("Better Task Manager\n{line}");
     if tooltip.len() > 120 {
-        tooltip.truncate(120);
+        let mut end = 120;
+        while !tooltip.is_char_boundary(end) && end > 0 {
+            end -= 1;
+        }
+        tooltip.truncate(end);
     }
     let _ = tray.set_tooltip(Some(&tooltip));
 }

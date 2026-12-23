@@ -8,6 +8,7 @@ import {
   FolderOpen,
   RefreshCw,
   Search,
+  Shield,
   ShieldAlert,
   X,
 } from "lucide-react";
@@ -35,6 +36,8 @@ type SortDir = "asc" | "desc";
 
 interface StartupAppsPageProps {
   uiDensity: UiDensity;
+  isElevated?: boolean;
+  onRestartAsAdmin?: () => void;
   onNotify: (kind: "success" | "error", title: string, detail?: string) => void;
 }
 
@@ -95,7 +98,12 @@ function sourceLabel(source: StartupSource): string {
   }
 }
 
-export function StartupAppsPage({ uiDensity, onNotify }: StartupAppsPageProps) {
+export function StartupAppsPage({
+  uiDensity,
+  isElevated = false,
+  onRestartAsAdmin,
+  onNotify,
+}: StartupAppsPageProps) {
   const rowHeightClass =
     uiDensity === "compact"
       ? "h-[34px]"
@@ -317,6 +325,16 @@ export function StartupAppsPage({ uiDensity, onNotify }: StartupAppsPageProps) {
               <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
                 {error.hint}
               </div>
+            )}
+            {error.isPermissionDenied && !isElevated && onRestartAsAdmin && (
+              <button
+                type="button"
+                onClick={onRestartAsAdmin}
+                className="mt-2 h-7 px-2.5 rounded text-[11px] font-semibold bg-amber-500/20 border border-amber-500/40 text-amber-400 hover:bg-amber-500/30 inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Shield className="w-3.5 h-3.5" />
+                <span>Restart as Administrator</span>
+              </button>
             )}
           </div>
           <button

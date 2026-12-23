@@ -16,39 +16,46 @@ View changelog and past builds on **[All Releases & Release Notes](https://githu
 
 ---
 
-## Features (`v0.4.0`)
+## Features (`v0.5.0`)
 
 ### 1. Live Process & System Monitor
-- **System Overview:** Real-time telemetry and interactive SVG charts for CPU (overall + per-logical-core bars), Memory (RAM & Swap), Disk I/O & mounted volume capacities, per-interface Network throughput, GPU utilization & dedicated VRAM (where exposed by the OS/driver), and clickable Top CPU / Memory consumers.
-- **Process Table:** Virtualized Flat and collapsible Tree views, instant search (`/`), quick filters, multi-column sorting, optional sortable `User` column, keyboard navigation, and a live **Process Inspector** (command line, working directory, parent/child tree links, scheduling priority control, per-core CPU affinity editor, and graceful/forced termination).
+- **System Overview:** Real-time telemetry and interactive SVG charts for CPU (overall + per-logical-core bars), Memory (RAM & Swap), Disk I/O & mounted volume capacities, per-interface Network throughput, GPU utilization, dedicated VRAM, and **hardware sensors** (temperature, fan %, core/memory clocks, and power draw/limit via NVML on Windows or Linux sysfs hwmon), plus clickable Top CPU / Memory consumers.
+- **Process Table & Power Tools:** Virtualized Flat and collapsible Tree views, instant search (`/`), quick filters, multi-column sorting, optional sortable `User` column, keyboard navigation, and a live **Process Inspector** (command line, working directory, parent/child tree links, scheduling priority control, per-core CPU affinity editor, **Suspend / Resume**, bottom-up **Kill Process Tree** with self/ancestor guards, and graceful/forced termination).
 
 ### 2. Ports Explorer
 - Inspect active TCP/UDP listening sockets and established connections (with IPv4/IPv6 formatting, owning PID/process, state/protocol filters, **Exposed Only** toggle, native clipboard copy, **Inspect owning process**, and safe termination).
 
 ### 3. Startup Apps Manager
-- Inspect and toggle startup entries from Windows Registry Run keys (`HKCU`, `HKLM`, `WOW6432Node`) and Startup folders via Task Manager-compatible `StartupApproved` flags (plus Linux XDG autostart and macOS LaunchAgents), with scope/status filters, search, command copy, and file reveal.
+- Inspect and toggle startup entries from Windows Registry Run keys (`HKCU`, `HKLM`, `WOW6432Node`) and Startup folders via Task Manager-compatible `StartupApproved` flags (plus Linux XDG autostart and macOS LaunchAgents), with **real PE `CompanyName` publisher detection**, scope/status filters, search, command copy, and file reveal.
 
 ### 4. Windows / System Services Manager
 - Enumerate system services with live state, startup type, PID jump to Processes, start/stop/restart controls, startup type editing, and built-in guards blocking destructive changes to protected core Windows services (`RpcSs`, `WinDefend`, etc.).
 
-### 5. Alerts & Resource Thresholds
-- Persistent alert rules for CPU, RAM, GPU, VRAM, disk usage, and per-process CPU/memory with sustained-duration, cooldown, and recovery gating, sidebar unread badge, **System Overview** card breach highlights, in-app toasts, and OS desktop notifications.
+### 5. Windows Scheduled Tasks Manager
+- Inspect and manage scheduled tasks (with **Hide Microsoft Tasks** filter on by default, search, state filters, live state/schedule Inspector, **Enable / Disable**, **Run Now**, and guards protecting core Windows Defender and Windows Update tasks).
 
-### 6. System Tray & Always-On-Top Mini HUD Overlay
-- Background system tray icon with menu (`Show`, `Toggle Mini HUD`, `Quit`), live tooltip metrics, optional minimize-to-tray on close, and a frameless draggable Mini HUD overlay synchronized live across windows.
+### 6. Alerts & Resource Thresholds
+- Persistent alert rules for CPU, RAM, GPU usage, VRAM, **GPU temperature (`°C`)**, disk usage, and per-process CPU/memory with sustained-duration, cooldown, and recovery gating, sidebar unread badge, **System Overview** card breach highlights, in-app toasts, and OS desktop notifications.
 
-### 7. Automated Performance Profiles
+### 7. System Tray, Mini HUD Overlay & Global Hotkeys
+- Background system tray icon with menu (`Show`, `Toggle Mini HUD`, `Quit`), live tooltip metrics (including GPU temp), optional **Launch at Windows Login** / **Start Minimized to Tray** (`--minimized`) / minimize-to-tray on close, **Global Hotkeys** (`Ctrl+Alt+M` to focus main window, `Ctrl+Alt+H` to toggle Mini HUD), and a frameless draggable Mini HUD overlay showing live CPU/RAM/GPU/Temp/Net/Disk synced across windows.
+
+### 8. Automated Performance Profiles & Power / Focus Mode
 - Create, edit, enable/disable, and delete rules matching processes by **Exact Name**, **Contains (Substring)**, or **Regular Expression** (with live running-process preview).
 - Enforce target **scheduling priority** (`Idle` through `High`) and **CPU core affinity bitmasks** via a dedicated low-overhead background watcher thread, plus **Run Now** and a recent **Enforcement Activity Log** that deduplicates permission errors.
+- **Power Plan Switcher & Auto Game / Focus Mode:** Switch OS power schemes directly or automatically when trigger processes run (pausing non-critical alert toasts and restoring your previous power plan on exit).
 
-### 8. Disk Space Analyzer & Safe Rule Cleanup
+### 9. Disk Space Analyzer, Safe Presets, Dev Artifacts & File Locks
 - **Parallel Disk Scanner:** Multi-threaded `rayon` directory traversal with progress feedback, symlink/NTFS-junction loop protection, and cancel support.
-- **Interactive Squarified Treemap:** Zoomable folder/file treemap with category color coding, hover tooltips, breadcrumb drill-down, breakdown list, **Reveal in File Manager** (`explorer.exe /select,`), and Trash confirmation.
+- **Interactive Squarified Treemap:** Zoomable folder/file treemap with category color coding, hover tooltips, breadcrumb drill-down, breakdown list, **Reveal in File Manager** (`explorer.exe /select,`), **File Lock Lookup** (Windows Restart Manager handle lookup with one-click Inspect / End Task), and Trash confirmation.
+- **One-Click Safe Presets & Dev Build Artifacts Finder:** Prebuilt Recycle Bin presets (Temp, GPU Shader Cache, Browser Cache, Crash Dumps) plus parallel scanning for regenerable `node_modules`, Rust `target`, `.next`, `dist`, and Python caches.
 - **Safe Rule-Based Cleanup:** Rules by target directory, extensions, minimum file age, and minimum file size, with **mandatory Dry-Run Preview** and **OS Recycle Bin / Trash** deletion (`trash` crate) by default plus graceful locked/in-use file skipping.
 
-### 9. Customization Studio & Local Persistence
+### 10. Customization Studio, Elevation & In-App Updates
 - Full theme & layout customization (8 presets, per-color hex overrides with WCAG contrast text, density, font scale, corner radius, compact/right sidebar, stepped charts, Binary/IEC/Decimal units, 12h/24h clock, JSON export/import, and **Reset Appearance Only**).
-- Saved settings, performance profiles, cleanup rules, and alert rules persist atomically in `config.json` inside your OS app data directory (`%AppData%\BetterTaskManager\BetterTaskManager\data\config.json` on Windows), with automatic corrupt-file backup recovery.
+- One-click **Restart as Administrator** (UAC relaunch) available in the TopBar, Settings, and inline on `Error 5: Access Denied` banners.
+- Built-in **App Updates** checker against GitHub Releases (with optional quiet startup check, sidebar update dot, and direct Portable/Setup download links).
+- Saved settings, performance profiles, Focus Mode config, cleanup rules, and alert rules persist atomically in `config.json` inside your OS app data directory (`%AppData%\BetterTaskManager\BetterTaskManager\data\config.json` on Windows), with automatic corrupt-file backup recovery.
 
 ---
 
@@ -73,8 +80,8 @@ npm run tauri build
 ---
 
 ## Platform & Permission Caveats
-- **Windows Elevation (UAC) & Protected Processes (PPL):** Standard user sessions can adjust/terminate apps launched under your account. Managing elevated processes or services requires running as **Administrator**. Windows Protected Process Light (PPL) and kernel processes (`System`, `csrss.exe`, `MsMpEng.exe`) block modification even when elevated and return clear `Access Denied` hints.
+- **Windows Elevation (UAC) & Protected Processes (PPL):** Standard user sessions can adjust/terminate apps launched under your account. Managing elevated processes, services, or system scheduled tasks requires running as **Administrator** (use the one-click **Restart as Administrator** button). Windows Protected Process Light (PPL) and kernel processes (`System`, `csrss.exe`, `MsMpEng.exe`) block modification even when elevated and return clear `Access Denied` hints.
 - **Priority Safety:** `Realtime` priority (`REALTIME_PRIORITY_CLASS`) is displayed read-only and blocked from assignment so user processes cannot starve critical OS input/driver threads. *(On Linux/macOS, raising priority below `nice 0` requires `CAP_SYS_NICE` or `root`.)*
 - **CPU Core Affinity:** Windows `GetProcessAffinityMask` / `SetProcessAffinityMask` supports up to 64 logical processors within a single processor group; Linux uses `sched_setaffinity`; macOS does not expose hard core affinity pinning.
 - **Per-Process Network Activity:** System and per-NIC network throughput are live; per-process socket attribution requires elevated Windows ETW kernel tracing (or Linux eBPF) and reports `—` until enabled.
-- **GPU Telemetry:** On Windows, `sysinfo` collects DXGI adapter VRAM and PDH GPU engine counters (dependent on WDDM driver support).
+- **GPU Telemetry & Sensors:** On Windows, `sysinfo` collects DXGI adapter VRAM and PDH GPU engine counters (WDDM driver support), and `nvml.dll` is dynamically loaded at runtime for NVIDIA temperature, fan %, clocks, and power draw. On Linux, sysfs hwmon provides GPU sensors where exposed.

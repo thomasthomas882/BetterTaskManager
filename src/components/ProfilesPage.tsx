@@ -15,9 +15,12 @@ import {
   Zap,
 } from "lucide-react";
 import type {
+  FocusModeConfig,
+  FocusModeStatus,
   HostInfo,
   MatchMode,
   PerformanceProfile,
+  PowerPlansSnapshot,
   ProcessPriority,
   ProcessSummary,
   ProfileWatcherStatus,
@@ -35,9 +38,13 @@ import {
 import {
   clearProfileEnforcementLog,
   deletePerformanceProfile,
+  getPowerStatus,
   getProfileWatcherStatus,
   runPerformanceProfilesNow,
+  saveFocusModeConfig,
   savePerformanceProfile,
+  setFocusModeManual,
+  setPowerPlan,
   setProfileWatcherEnabled,
   togglePerformanceProfile,
 } from "../lib/tauri";
@@ -47,7 +54,9 @@ interface ProfilesPageProps {
   profiles: PerformanceProfile[];
   processes: ProcessSummary[];
   hostInfo: HostInfo | null;
+  focusMode: FocusModeConfig;
   onRefreshConfig: () => Promise<void>;
+  onFocusStatusChanged?: (status: FocusModeStatus) => void;
   onNotify: (kind: "success" | "error", title: string, detail?: string) => void;
 }
 
@@ -92,11 +101,17 @@ export function ProfilesPage({
   profiles,
   processes,
   hostInfo,
+  focusMode,
   onRefreshConfig,
+  onFocusStatusChanged,
   onNotify,
 }: ProfilesPageProps) {
   const [watcher, setWatcher] = useState<ProfileWatcherStatus | null>(null);
   const [runningNow, setRunningNow] = useState(false);
+
+  const [powerSnap, setPowerSnap] = useState<PowerPlansSnapshot | null>(null);
+  const [powerBusy, setPowerBusy] = useState(false);
+  const [triggerDraft, setTriggerDraft] = useState("");
 
   const [editing, setEditing] = useState<PerformanceProfile | null>(null);
   const [enableAffinity, setEnableAffinity] = useState(false);
@@ -115,13 +130,87 @@ export function ProfilesPage({
     }
   }, []);
 
+  const loadPowerStatus = useCallback(async () => {
+    try {
+      const p = await getPowerStatus();
+      setPowerSnap(p);
+      onFocusStatusChanged?.(p.focusMode);
+    } catch {
+      // Ignore transient power status failure
+    }
+  }, [onFocusStatusChanged]);
+
   useEffect(() => {
     void loadWatcherStatus();
+    void loadPowerStatus();
     const id = window.setInterval(() => {
       void loadWatcherStatus();
+      void loadPowerStatus();
     }, 3000);
     return () => window.clearInterval(id);
-  }, [loadWatcherStatus]);
+  }, [loadWatcherStatus, loadPowerStatus]);
+
+  const handleSelectPowerPlan = async (guid: string) => {
+    setPowerBusy(true);
+    try {
+      const msg = await setPowerPlan(guid);
+      onNotify("success", "Power Plan Updated", msg);
+      await loadPowerStatus();
+    } catch (err) {
+      onNotify("error", "Cannot switch power plan", parseAppError(err).message);
+    } finally {
+      setPowerBusy(false);
+    }
+  };
+
+  const handleToggleFocusManual = async () => {
+    const next = !powerSnap?.focusMode.active;
+    setPowerBusy(true);
+    try {
+      const status = await setFocusModeManual(next);
+      onFocusStatusChanged?.(status);
+      await Promise.all([onRefreshConfig(), loadPowerStatus()]);
+      onNotify(
+        "success",
+        next ? "Focus Mode Activated" : "Focus Mode Exited",
+        next
+          ? "Switched to configured focus power plan and alert policy."
+          : "Restored previous power plan."
+      );
+    } catch (err) {
+      onNotify("error", "Cannot toggle Focus Mode", parseAppError(err).message);
+    } finally {
+      setPowerBusy(false);
+    }
+  };
+
+  const handlePatchFocus = async (partial: Partial<FocusModeConfig>) => {
+    try {
+      await saveFocusModeConfig({ ...focusMode, ...partial });
+      await Promise.all([onRefreshConfig(), loadPowerStatus()]);
+    } catch (err) {
+      onNotify("error", "Failed to save Focus Mode settings", parseAppError(err).message);
+    }
+  };
+
+  const handleAddTriggerProcess = async () => {
+    const trimmed = triggerDraft.trim();
+    if (!trimmed) return;
+    if (focusMode.triggerProcesses.some((t) => t.toLowerCase() === trimmed.toLowerCase())) {
+      setTriggerDraft("");
+      return;
+    }
+    setTriggerDraft("");
+    await handlePatchFocus({
+      triggerProcesses: [...focusMode.triggerProcesses, trimmed],
+    });
+  };
+
+  const handleRemoveTriggerProcess = async (name: string) => {
+    await handlePatchFocus({
+      triggerProcesses: focusMode.triggerProcesses.filter((t) => t !== name),
+    });
+  };
 
   const handleRunNow = async () => {
     setRunningNow(true);
@@ -278,6 +367,209 @@ export function ProfilesPage({
 
   return (
     <div className="p-5 flex flex-col gap-4 w-full">
+      {/* Power Plans & Auto Game / Focus Mode */}
+      <section className="surface-card rounded-lg p-4 flex flex-col gap-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex flex-col gap-0.5 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <Zap className="w-4 h-4 text-accent shrink-0" />
+              <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                Power Plans &amp; Auto Game / Focus Mode
+              </h2>
+              {powerSnap?.focusMode.active && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wider bg-amber-500/15 text-amber-500 border border-amber-500/35">
+                  Focus Mode Active
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-[var(--text-muted)]">
+              Switch OS power schemes immediately or automatically when a configured game/app runs, restoring your previous plan on exit.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            disabled={powerBusy || !powerSnap?.supported}
+            onClick={() => void handleToggleFocusManual()}
+            className={`h-8 px-3 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 border cursor-pointer disabled:opacity-50 shrink-0 ${
+              powerSnap?.focusMode.active
+                ? "bg-amber-500/15 border-amber-500/40 text-amber-500 hover:bg-amber-500/25"
+                : "btn-primary border-transparent"
+            }`}
+          >
+            <Zap className="w-3.5 h-3.5" />
+            <span>
+              {powerSnap?.focusMode.active
+                ? "Exit Focus Mode"
+                : "Activate Focus Mode"}
+            </span>
+          </button>
+        </div>
+
+        {powerSnap?.focusMode.active && (
+          <div className="px-3 py-2 rounded-md bg-amber-500/10 border border-amber-500/30 text-[11px] text-[var(--text-primary)] flex flex-wrap items-center gap-2">
+            <span className="font-semibold text-amber-500">Active:</span>
+            <span>
+              {powerSnap.focusMode.matchedProcess
+                ? `Triggered by ${powerSnap.focusMode.matchedProcess}`
+                : "Manually activated"}
+            </span>
+            {powerSnap.focusMode.previousPowerPlanName && (
+              <span className="text-[var(--text-secondary)]">
+                • Will restore <strong>{powerSnap.focusMode.previousPowerPlanName}</strong> on exit
+              </span>
+            )}
+            {powerSnap.focusMode.suppressingAlertNotifications && (
+              <span className="text-[var(--text-secondary)]">
+                • Non-critical alert toasts paused
+              </span>
+            )}
+          </div>
+        )}
+
+        {powerSnap?.note && !powerSnap.supported && (
+          <div className="text-[11px] text-[var(--text-muted)]">
+            {powerSnap.note}
+          </div>
+        )}
+
+        {powerSnap && powerSnap.plans.length > 0 && (
+          <div className="flex flex-col gap-1.5">
+            <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+              Active Power Plan
+            </span>
+            <div className="flex flex-wrap gap-2">
+              {powerSnap.plans.map((plan) => (
+                <button
+                  key={plan.guid}
+                  type="button"
+                  disabled={powerBusy}
+                  onClick={() => void handleSelectPowerPlan(plan.guid)}
+                  className={`h-8 px-3 rounded-md text-xs font-medium inline-flex items-center gap-1.5 border cursor-pointer disabled:opacity-50 ${
+                    plan.active
+                      ? "border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] text-accent"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                  }`}
+                >
+                  {plan.active && <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />}
+                  <span>{plan.name}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="pt-3 border-t border-[var(--border-subtle)] grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs">
+          <div className="flex flex-col gap-2">
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={focusMode.enabled}
+                onChange={(e) =>
+                  void handlePatchFocus({ enabled: e.target.checked })
+                }
+                className="w-3.5 h-3.5 shrink-0 cursor-pointer"
+              />
+              <span className="font-medium text-[var(--text-primary)]">
+                Auto-enable Focus Mode when trigger processes run
+              </span>
+            </label>
+
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={focusMode.pauseAlertsDuringFocus}
+                onChange={(e) =>
+                  void handlePatchFocus({
+                    pauseAlertsDuringFocus: e.target.checked,
+                  })
+                }
+                className="w-3.5 h-3.5 shrink-0 cursor-pointer"
+              />
+              <span className="text-[var(--text-secondary)]">
+                Pause non-critical alert toasts during Focus Mode
+              </span>
+            </label>
+
+            <label className="flex flex-col gap-1 pt-0.5">
+              <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                Target Power Plan for Focus Mode
+              </span>
+              <select
+                value={focusMode.targetPowerPlanGuid ?? ""}
+                onChange={(e) =>
+                  void handlePatchFocus({
+                    targetPowerPlanGuid: e.target.value || null,
+                  })
+                }
+                disabled={!powerSnap?.plans.length}
+                className="h-8 px-2.5 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus-accent"
+              >
+                <option value="">Keep current plan</option>
+                {(powerSnap?.plans ?? []).map((plan) => (
+                  <option key={plan.guid} value={plan.guid}>
+                    {plan.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <div className="flex flex-col gap-2">
+            <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+              Trigger Processes (Games / Heavy Apps)
+            </span>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={triggerDraft}
+                onChange={(e) => setTriggerDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void handleAddTriggerProcess();
+                  }
+                }}
+                placeholder="e.g. cyberpunk2077.exe, blender.exe"
+                className="flex-1 min-w-0 h-8 px-2.5 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] focus-accent"
+              />
+              <button
+                type="button"
+                onClick={() => void handleAddTriggerProcess()}
+                className="h-8 px-3 rounded-md text-xs font-medium bg-[var(--bg-elevated)] border border-[var(--border-strong)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1 cursor-pointer shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add</span>
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-1.5 min-h-[26px]">
+              {focusMode.triggerProcesses.length === 0 ? (
+                <span className="text-[11px] text-[var(--text-muted)] self-center">
+                  No trigger processes configured yet.
+                </span>
+              ) : (
+                focusMode.triggerProcesses.map((procName) => (
+                  <span
+                    key={procName}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[11px] font-mono-num text-[var(--text-primary)]"
+                  >
+                    <span>{procName}</span>
+                    <button
+                      type="button"
+                      onClick={() => void handleRemoveTriggerProcess(procName)}
+                      aria-label={`Remove trigger ${procName}`}
+                      className="text-[var(--text-muted)] hover:text-rose-500 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </span>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* Watcher Control Bar */}
       <section className="surface-card rounded-lg p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">

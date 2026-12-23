@@ -1,16 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, AlertTriangle, CheckCircle2, X } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
-import type { ActiveTab, AlertEngineStatus, AlertEvent } from "./types/models";
+import type {
+  ActiveTab,
+  AlertEngineStatus,
+  AlertEvent,
+  FocusModeStatus,
+  UpdateCheckResult,
+} from "./types/models";
 import { useSettings } from "./hooks/useSettings";
 import { useTelemetry } from "./hooks/useTelemetry";
 import {
   getAlertStatus,
   getMiniHudVisible,
+  getPowerStatus,
   isTauriRuntime,
+  restartAsAdmin,
   setHudAlwaysOnTop,
   toggleMiniHud,
 } from "./lib/tauri";
+import { parseAppError } from "./lib/format";
+import { checkForAppUpdate } from "./lib/updates";
 import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
 import { OverviewPage } from "./components/OverviewPage";
@@ -18,6 +28,7 @@ import { ProcessTablePage } from "./components/ProcessTablePage";
 import { PortsPage } from "./components/PortsPage";
 import { StartupAppsPage } from "./components/StartupAppsPage";
 import { ServicesPage } from "./components/ServicesPage";
+import { ScheduledTasksPage } from "./components/ScheduledTasksPage";
 import { AlertsPage } from "./components/AlertsPage";
 import { DiskAnalyzerPage } from "./components/DiskAnalyzerPage";
 import { ProfilesPage } from "./components/ProfilesPage";
@@ -66,6 +77,9 @@ export function App() {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [alertStatus, setAlertStatus] = useState<AlertEngineStatus>(EMPTY_ALERT_STATUS);
   const [miniHudVisible, setMiniHudVisible] = useState(false);
+  const [focusModeStatus, setFocusModeStatus] = useState<FocusModeStatus | null>(null);
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null);
+  const updateCheckedRef = useRef(false);
 
   // Apply configured startup tab once after persisted settings finish loading.
   useEffect(() => {
@@ -74,6 +88,15 @@ export function App() {
       setActiveTab(settings.defaultTab);
     }
   }, [loaded, settings.defaultTab]);
+
+  // Quietly check for app updates once on mount in Tauri when enabled.
+  useEffect(() => {
+    if (!loaded || updateCheckedRef.current) return;
+    updateCheckedRef.current = true;
+    if (isTauriRuntime() && settings.checkUpdatesOnStartup) {
+      void checkForAppUpdate().then(setUpdateResult);
+    }
+  }, [loaded, settings.checkUpdatesOnStartup]);
 
   const notify = useCallback(
     (kind: "success" | "error" | "warning", title: string, detail?: string) => {
@@ -100,9 +123,34 @@ export function App() {
     void refreshAlertStatus();
   }, [snapshot?.system.timestampMs, refreshAlertStatus]);
 
+  // Lightly sync Power / Focus Mode active status so TopBar pill & alert suppression stay current
+  useEffect(() => {
+    let active = true;
+    const syncPower = () => {
+      void getPowerStatus()
+        .then((snap) => {
+          if (active) setFocusModeStatus(snap.focusMode);
+        })
+        .catch(() => {});
+    };
+    syncPower();
+    const id = window.setInterval(syncPower, 5000);
+    return () => {
+      active = false;
+      window.clearInterval(id);
+    };
+  }, []);
+
+  const focusSuppressesNonCritical =
+    focusModeStatus?.suppressingAlertNotifications ?? false;
+
   // Listen for live alert events (Tauri backend event + browser preview custom event)
   useEffect(() => {
     const handleAlertEvent = (ev: AlertEvent) => {
+      if (focusSuppressesNonCritical && ev.severity !== "critical") {
+        void refreshAlertStatus();
+        return;
+      }
       notify(
         ev.severity === "critical" ? "error" : "warning",
         `Alert: ${ev.ruleName}`,
@@ -147,7 +195,7 @@ export function App() {
       if (unlistenAlert) unlistenAlert();
       if (unlistenHud) unlistenHud();
     };
-  }, [notify, refreshAlertStatus]);
+  }, [notify, refreshAlertStatus, focusSuppressesNonCritical]);
 
   // Sync Mini HUD visibility state on mount (Tauri mode)
   useEffect(() => {
@@ -155,6 +203,15 @@ export function App() {
       .then(setMiniHudVisible)
       .catch(() => {});
   }, []);
+
+  const handleRestartAsAdmin = useCallback(async () => {
+    try {
+      await restartAsAdmin();
+    } catch (err) {
+      const parsed = parseAppError(err);
+      notify("error", "Cannot Restart as Administrator", parsed.message);
+    }
+  }, [notify]);
 
   const handleToggleMiniHud = useCallback(async () => {
     try {
@@ -231,6 +288,7 @@ export function App() {
         sidebarPosition={settings.sidebarPosition}
         showGauges={settings.showSidebarGauges}
         unacknowledgedAlertCount={alertStatus.unacknowledgedCount}
+        updateAvailable={updateResult?.updateAvailable ?? false}
         onToggleSidebarMode={handleToggleSidebarMode}
       />
 
@@ -243,6 +301,8 @@ export function App() {
           refreshIntervalMs={settings.refreshIntervalMs}
           theme={settings.theme}
           miniHudVisible={miniHudVisible}
+          focusModeActive={focusModeStatus?.active ?? false}
+          onRestartAsAdmin={() => void handleRestartAsAdmin()}
           onToggleMiniHud={() => void handleToggleMiniHud()}
           onTogglePause={togglePause}
           onRefreshNow={() => void refreshNow()}
@@ -283,6 +343,7 @@ export function App() {
               visibleColumns={settings.processColumns}
               selectedPid={selectedPid}
               onSelectPid={setSelectedPid}
+              onRestartAsAdmin={() => void handleRestartAsAdmin()}
               onNotify={notify}
               onRefreshNow={() => void refreshNow()}
             />
@@ -303,13 +364,29 @@ export function App() {
           )}
 
           {activeTab === "startup" && (
-            <StartupAppsPage uiDensity={settings.uiDensity} onNotify={notify} />
+            <StartupAppsPage
+              uiDensity={settings.uiDensity}
+              isElevated={hostInfo?.isElevated ?? false}
+              onRestartAsAdmin={() => void handleRestartAsAdmin()}
+              onNotify={notify}
+            />
           )}
 
           {activeTab === "services" && (
             <ServicesPage
               uiDensity={settings.uiDensity}
+              isElevated={hostInfo?.isElevated ?? false}
+              onRestartAsAdmin={() => void handleRestartAsAdmin()}
               onInspectProcess={handleInspectFromOtherTab}
+              onNotify={notify}
+            />
+          )}
+
+          {activeTab === "tasks" && (
+            <ScheduledTasksPage
+              uiDensity={settings.uiDensity}
+              hostInfo={hostInfo}
+              onRestartAsAdmin={() => void handleRestartAsAdmin()}
               onNotify={notify}
             />
           )}
@@ -329,6 +406,7 @@ export function App() {
               volumes={snapshot?.system.disk.volumes ?? []}
               rules={config.cleanupRules}
               onRefreshConfig={refreshConfig}
+              onInspectProcess={handleInspectFromOtherTab}
               onNotify={notify}
             />
           )}
@@ -338,7 +416,9 @@ export function App() {
               profiles={config.performanceProfiles}
               processes={snapshot?.processes ?? []}
               hostInfo={hostInfo}
+              focusMode={config.focusMode}
               onRefreshConfig={refreshConfig}
+              onFocusStatusChanged={setFocusModeStatus}
               onNotify={notify}
             />
           )}
@@ -348,6 +428,9 @@ export function App() {
               config={config}
               hostInfo={hostInfo}
               miniHudVisible={miniHudVisible}
+              updateResult={updateResult}
+              onUpdateResult={setUpdateResult}
+              onRestartAsAdmin={() => void handleRestartAsAdmin()}
               onToggleMiniHud={() => void handleToggleMiniHud()}
               onSaveSettings={saveSettings}
               onPatchSettings={patchSettings}

@@ -139,3 +139,32 @@ pub async fn execute_cleanup_rule(
             code: None,
         })?
 }
+
+#[tauri::command]
+pub async fn find_file_locks(
+    path: String,
+) -> Result<crate::models::FileLockLookupResult, AppError> {
+    tokio::task::spawn_blocking(move || crate::platform::find_file_locks(&path))
+        .await
+        .map_err(|err| AppError::OsError {
+            message: format!("File lock lookup failed: {err}"),
+            code: None,
+        })?
+}
+
+#[tauri::command]
+pub async fn get_cleanup_presets() -> Result<Vec<crate::models::CleanupPreset>, AppError> {
+    Ok(crate::disk::get_cleanup_presets())
+}
+
+#[tauri::command]
+pub async fn scan_dev_artifacts(
+    root_path: String,
+) -> Result<crate::models::DevArtifactsScanResult, AppError> {
+    tokio::task::spawn_blocking(move || crate::disk::scan_dev_artifacts(&root_path))
+        .await
+        .map_err(|err| AppError::OsError {
+            message: format!("Dev artifact scan failed: {err}"),
+            code: None,
+        })?
+}

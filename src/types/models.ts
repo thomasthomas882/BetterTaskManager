@@ -4,6 +4,7 @@ export type ActiveTab =
   | "ports"
   | "startup"
   | "services"
+  | "tasks"
   | "alerts"
   | "disk"
   | "profiles"
@@ -33,6 +34,7 @@ export type StartupTab =
   | "ports"
   | "startup"
   | "services"
+  | "tasks"
   | "alerts"
   | "disk"
   | "profiles";
@@ -158,6 +160,12 @@ export interface GpuInfo {
   usagePercent: number | null;
   usedMemoryBytes: number | null;
   totalMemoryBytes: number | null;
+  temperatureC?: number | null;
+  fanSpeedPercent?: number | null;
+  coreClockMhz?: number | null;
+  memoryClockMhz?: number | null;
+  powerDrawWatts?: number | null;
+  powerLimitWatts?: number | null;
 }
 
 export interface SystemOverview {
@@ -381,6 +389,20 @@ export interface AppSettings {
   hudShowGpu: boolean;
   hudShowNet: boolean;
   hudShowDisk: boolean;
+  launchAtLogin: boolean;
+  startMinimizedToTray: boolean;
+  globalHotkeysEnabled: boolean;
+  hotkeyShowMain: string;
+  hotkeyToggleHud: string;
+  checkUpdatesOnStartup: boolean;
+}
+
+export interface FocusModeConfig {
+  enabled: boolean;
+  manualActive: boolean;
+  targetPowerPlanGuid: string | null;
+  pauseAlertsDuringFocus: boolean;
+  triggerProcesses: string[];
 }
 
 export interface AppConfig {
@@ -389,6 +411,7 @@ export interface AppConfig {
   performanceProfiles: PerformanceProfile[];
   cleanupRules: CleanupRule[];
   alertRules: AlertRule[];
+  focusMode: FocusModeConfig;
 }
 
 export interface StructuredAppError {
@@ -536,6 +559,7 @@ export type AlertMetric =
   | "memory_percent"
   | "gpu_usage"
   | "gpu_vram_percent"
+  | "gpu_temp_c"
   | "disk_volume_percent"
   | "process_cpu"
   | "process_memory_mb";
@@ -589,4 +613,154 @@ export interface AlertEngineStatus {
   activeBreaches: ActiveAlertBreach[];
   recentEvents: AlertEvent[];
   unacknowledgedCount: number;
+}
+
+// ---------------------------------------------------------------------------
+// v0.5.0: Process Power Tools, File Locks, Presets, Power/Focus, Hotkeys,
+//         Scheduled Tasks & In-App Update Checker
+// ---------------------------------------------------------------------------
+
+export interface ProcessTreeFailure {
+  pid: number;
+  name: string;
+  reason: string;
+}
+
+export interface ProcessTreeActionResult {
+  rootPid: number;
+  terminatedPids: number[];
+  failed: ProcessTreeFailure[];
+  message: string;
+}
+
+export interface FileLockHolder {
+  pid: number;
+  name: string;
+  appType: string;
+  serviceName: string | null;
+}
+
+export interface FileLockLookupResult {
+  path: string;
+  supported: boolean;
+  holders: FileLockHolder[];
+  note: string | null;
+}
+
+export interface CleanupPreset {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  targetPath: string;
+  exists: boolean;
+  recursive: boolean;
+  extensions: string[];
+  minAgeDays: number | null;
+  minSizeBytes: number | null;
+  skipLocked: boolean;
+}
+
+export interface DevArtifactEntry {
+  path: string;
+  kind: string;
+  projectName: string;
+  sizeBytes: number;
+  fileCount: number;
+  modifiedEpochSecs: number;
+}
+
+export interface DevArtifactsScanResult {
+  rootPath: string;
+  scannedDirs: number;
+  totalBytes: number;
+  entries: DevArtifactEntry[];
+}
+
+export interface PowerPlanInfo {
+  guid: string;
+  name: string;
+  active: boolean;
+}
+
+export interface FocusModeStatus {
+  active: boolean;
+  manualActive: boolean;
+  matchedProcess: string | null;
+  activePowerPlanGuid: string | null;
+  previousPowerPlanGuid: string | null;
+  previousPowerPlanName: string | null;
+  suppressingAlertNotifications: boolean;
+}
+
+export interface PowerPlansSnapshot {
+  supported: boolean;
+  activeGuid: string | null;
+  plans: PowerPlanInfo[];
+  focusMode: FocusModeStatus;
+  note: string | null;
+}
+
+export interface HotkeyStatus {
+  supported: boolean;
+  enabled: boolean;
+  showMain: string;
+  toggleHud: string;
+  showMainActive: boolean;
+  toggleHudActive: boolean;
+  showMainError: string | null;
+  toggleHudError: string | null;
+}
+
+export type ScheduledTaskState =
+  | "ready"
+  | "running"
+  | "disabled"
+  | "queued"
+  | "unknown";
+
+export interface ScheduledTaskEntry {
+  id: string;
+  name: string;
+  path: string;
+  state: ScheduledTaskState;
+  enabled: boolean;
+  author: string | null;
+  description: string | null;
+  actions: string;
+  lastRunTime: string | null;
+  nextRunTime: string | null;
+  lastTaskResult: number | null;
+  isMicrosoft: boolean;
+  protected: boolean;
+}
+
+export interface ScheduledTasksSnapshot {
+  supported: boolean;
+  isElevated: boolean;
+  totalCount: number;
+  readyCount: number;
+  runningCount: number;
+  disabledCount: number;
+  entries: ScheduledTaskEntry[];
+  note: string | null;
+}
+
+export interface ScheduledTaskActionResult {
+  path: string;
+  name: string;
+  action: string;
+  message: string;
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  releaseUrl: string;
+  portableUrl: string | null;
+  setupUrl: string | null;
+  publishedAt: string | null;
+  checkedAtMs: number;
+  error: string | null;
 }

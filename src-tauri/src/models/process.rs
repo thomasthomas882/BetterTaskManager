@@ -76,3 +76,38 @@ pub struct ProcessActionResult {
     pub message: String,
     pub new_priority: Option<ProcessPriority>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessTreeFailure {
+    pub pid: u32,
+    pub name: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessTreeActionResult {
+    pub root_pid: u32,
+    pub terminated_pids: Vec<u32>,
+    pub failed: Vec<ProcessTreeFailure>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileLockHolder {
+    pub pid: u32,
+    pub name: String,
+    pub app_type: String,
+    pub service_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileLockLookupResult {
+    pub path: String,
+    pub supported: bool,
+    pub holders: Vec<FileLockHolder>,
+    pub note: Option<String>,
+}

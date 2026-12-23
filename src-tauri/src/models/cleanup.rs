@@ -58,3 +58,39 @@ pub struct CleanupExecutionResult {
     pub skipped_locked_count: u64,
     pub failed_items: Vec<CleanupFailureItem>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanupPreset {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub category: String,
+    pub target_path: String,
+    pub exists: bool,
+    pub recursive: bool,
+    pub extensions: Vec<String>,
+    pub min_age_days: Option<u32>,
+    pub min_size_bytes: Option<u64>,
+    pub skip_locked: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DevArtifactEntry {
+    pub path: String,
+    pub kind: String,
+    pub project_name: String,
+    pub size_bytes: u64,
+    pub file_count: u64,
+    pub modified_epoch_secs: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DevArtifactsScanResult {
+    pub root_path: String,
+    pub scanned_dirs: u64,
+    pub total_bytes: u64,
+    pub entries: Vec<DevArtifactEntry>,
+}

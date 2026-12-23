@@ -17,13 +17,37 @@ import {
 } from "../lib/themes";
 import type { AppConfig, AppSettings, ThemePreference } from "../types/models";
 
+const DEFAULT_FOCUS_MODE = {
+  enabled: false,
+  manualActive: false,
+  targetPowerPlanGuid: null,
+  pauseAlertsDuringFocus: true,
+  triggerProcesses: [] as string[],
+};
+
 const DEFAULT_CONFIG: AppConfig = {
   schemaVersion: 1,
   settings: { ...DEFAULT_SETTINGS },
   performanceProfiles: [],
   cleanupRules: [],
   alertRules: [],
+  focusMode: { ...DEFAULT_FOCUS_MODE },
 };
+
+function normalizeConfig(raw: AppConfig): AppConfig {
+  return {
+    ...raw,
+    settings: mergeSettingsWithDefaults(raw.settings),
+    alertRules: raw.alertRules ?? [],
+    focusMode: {
+      ...DEFAULT_FOCUS_MODE,
+      ...(raw.focusMode ?? {}),
+      triggerProcesses: Array.isArray(raw.focusMode?.triggerProcesses)
+        ? raw.focusMode.triggerProcesses
+        : [],
+    },
+  };
+}
 
 function resolveTheme(pref: ThemePreference): "dark" | "light" {
   if (pref === "light") return "light";
@@ -45,10 +69,7 @@ export function useSettings() {
     getConfig()
       .then((loadedCfg) => {
         if (active) {
-          setConfig({
-            ...loadedCfg,
-            settings: mergeSettingsWithDefaults(loadedCfg.settings),
-          });
+          setConfig(normalizeConfig(loadedCfg));
           setLoaded(true);
         }
       })
@@ -67,10 +88,7 @@ export function useSettings() {
     let active = true;
     void listen<AppConfig>("settings-updated", (event) => {
       if (!active) return;
-      setConfig({
-        ...event.payload,
-        settings: mergeSettingsWithDefaults(event.payload.settings),
-      });
+      setConfig(normalizeConfig(event.payload));
     }).then((fn) => {
       if (active) {
         unlisten = fn;
@@ -107,10 +125,7 @@ export function useSettings() {
   const saveSettings = useCallback(async (next: AppSettings) => {
     const merged = mergeSettingsWithDefaults(next);
     const updated = await updateSettings(merged);
-    setConfig({
-      ...updated,
-      settings: mergeSettingsWithDefaults(updated.settings),
-    });
+    setConfig(normalizeConfig(updated));
     return updated;
   }, []);
 
@@ -127,10 +142,7 @@ export function useSettings() {
 
   const refreshConfig = useCallback(async () => {
     const latest = await getConfig();
-    setConfig({
-      ...latest,
-      settings: mergeSettingsWithDefaults(latest.settings),
-    });
+    setConfig(normalizeConfig(latest));
   }, []);
 
   const resetAppearance = useCallback(async () => {

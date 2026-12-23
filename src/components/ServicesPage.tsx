@@ -9,6 +9,7 @@ import {
   RefreshCw,
   RotateCw,
   Search,
+  Shield,
   ShieldAlert,
   Square,
   X,
@@ -37,6 +38,8 @@ type SortDir = "asc" | "desc";
 
 interface ServicesPageProps {
   uiDensity: UiDensity;
+  isElevated?: boolean;
+  onRestartAsAdmin?: () => void;
   onInspectProcess: (pid: number) => void;
   onNotify: (kind: "success" | "error", title: string, detail?: string) => void;
 }
@@ -106,6 +109,8 @@ function startupLabel(st: ServiceStartupType): string {
 
 export function ServicesPage({
   uiDensity,
+  isElevated = false,
+  onRestartAsAdmin,
   onInspectProcess,
   onNotify,
 }: ServicesPageProps) {
@@ -671,6 +676,18 @@ export function ServicesPage({
                   <p className="text-[11px] text-[var(--text-secondary)] pl-6">
                     {error.hint}
                   </p>
+                )}
+                {error.isPermissionDenied && !isElevated && onRestartAsAdmin && (
+                  <div className="pl-6 pt-1">
+                    <button
+                      type="button"
+                      onClick={onRestartAsAdmin}
+                      className="h-7 px-2.5 rounded text-[11px] font-semibold bg-amber-500/20 border border-amber-500/40 text-amber-400 hover:bg-amber-500/30 inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Shield className="w-3.5 h-3.5" />
+                      <span>Restart as Administrator</span>
+                    </button>
+                  </div>
                 )}
               </div>
             )}

@@ -6,8 +6,10 @@ use tauri::{AppHandle, Emitter, State};
 use crate::alerts::AlertEngine;
 use crate::disk::{CleanupManager, DiskScanManager};
 use crate::error::AppError;
-use crate::models::{HostInfo, TelemetrySnapshot};
+use crate::hotkeys::HotkeyManager;
+use crate::models::{AlertSeverity, HostInfo, TelemetrySnapshot};
 use crate::monitor::MonitorHandle;
+use crate::power::PowerFocusManager;
 use crate::profiles::ProfileEngine;
 use crate::storage::ConfigStore;
 
@@ -18,6 +20,8 @@ pub struct AppState {
     pub cleanup: Arc<CleanupManager>,
     pub profiles: Arc<ProfileEngine>,
     pub alerts: Arc<AlertEngine>,
+    pub hotkeys: Arc<HotkeyManager>,
+    pub power_focus: Arc<PowerFocusManager>,
     pub allow_exit: Arc<AtomicBool>,
 }
 
@@ -34,10 +38,15 @@ pub async fn get_telemetry_snapshot(
 ) -> Result<TelemetrySnapshot, AppError> {
     let snapshot = state.monitor.sample().await?;
 
+    let _focus = state.power_focus.evaluate_processes(&snapshot.processes);
+    let suppress_non_critical = state.power_focus.should_suppress_alert_notifications();
+
     let fired = state.alerts.evaluate_snapshot(&snapshot);
     for (event, send_notify) in fired {
         let _ = app.emit("alert-triggered", &event);
-        if send_notify {
+        let allow_toast = send_notify
+            && (!suppress_non_critical || matches!(event.severity, AlertSeverity::Critical));
+        if allow_toast {
             let title = format!("Better Task Manager — {}", event.rule_name);
             let body = event.message.clone();
             let _ = tokio::task::spawn_blocking(move || {

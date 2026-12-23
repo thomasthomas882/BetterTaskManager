@@ -174,6 +174,19 @@ function HudBarView({
             <span className="font-semibold" style={{ color: "var(--accent-gpu)" }}>
               {gpu.usagePercent !== null ? formatPercent(gpu.usagePercent) : "—"}
             </span>
+            {gpu.temperatureC !== null && gpu.temperatureC !== undefined && (
+              <span
+                className={`text-[10px] font-medium ${
+                  gpu.temperatureC >= 85
+                    ? "text-rose-500"
+                    : gpu.temperatureC >= 78
+                      ? "text-amber-500"
+                      : "text-[var(--text-secondary)]"
+                }`}
+              >
+                · {Math.round(gpu.temperatureC)}°C
+              </span>
+            )}
             {gpu.usedMemoryBytes !== null && (
               <span className="text-[10px] text-[var(--text-secondary)]">
                 ({formatBytes(gpu.usedMemoryBytes)})

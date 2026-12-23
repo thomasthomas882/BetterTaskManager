@@ -1,6 +1,7 @@
 import {
   Activity,
   Bell,
+  CalendarClock,
   Cpu,
   HardDrive,
   ListTree,
@@ -28,6 +29,7 @@ interface SidebarProps {
   sidebarPosition: SidebarPosition;
   showGauges: boolean;
   unacknowledgedAlertCount?: number;
+  updateAvailable?: boolean;
   onToggleSidebarMode: () => void;
 }
 
@@ -43,6 +45,7 @@ const PRIMARY_ITEMS: NavItem[] = [
   { id: "ports", label: "Ports", icon: Plug },
   { id: "startup", label: "Startup Apps", icon: Rocket },
   { id: "services", label: "Services", icon: ServerCog },
+  { id: "tasks", label: "Scheduled Tasks", icon: CalendarClock },
   { id: "alerts", label: "Alerts", icon: Bell },
   { id: "disk", label: "Disk Analyzer", icon: HardDrive },
   { id: "profiles", label: "Performance Profiles", icon: Sliders },
@@ -56,6 +59,7 @@ export function Sidebar({
   sidebarPosition,
   showGauges,
   unacknowledgedAlertCount = 0,
+  updateAvailable = false,
   onToggleSidebarMode,
 }: SidebarProps) {
   const isCompact = sidebarMode === "compact";
@@ -191,24 +195,34 @@ export function Sidebar({
 
         <button
           type="button"
-          title={isCompact ? "Settings" : undefined}
+          title={isCompact ? (updateAvailable ? "Settings (Update available)" : "Settings") : undefined}
           aria-label="Settings"
           onClick={() => onSelectTab("settings")}
           style={{ borderRadius: "var(--radius-control)" }}
-          className={`w-full flex items-center ${
-            isCompact ? "justify-center px-2 py-2.5" : "gap-2.5 px-3 py-2"
+          className={`relative w-full flex items-center ${
+            isCompact ? "justify-center px-2 py-2.5" : "justify-between gap-2 px-3 py-2"
           } text-[13px] font-medium transition-colors cursor-pointer ${
             activeTab === "settings"
               ? "bg-[var(--bg-selected)] text-[var(--text-primary)]"
               : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           }`}
         >
-          <Settings
-            className={`w-4 h-4 shrink-0 ${
-              activeTab === "settings" ? "text-accent" : "text-[var(--text-muted)]"
-            }`}
-          />
-          {!isCompact && <span>Settings</span>}
+          <span className="flex items-center gap-2.5 min-w-0">
+            <Settings
+              className={`w-4 h-4 shrink-0 ${
+                activeTab === "settings" ? "text-accent" : "text-[var(--text-muted)]"
+              }`}
+            />
+            {!isCompact && <span>Settings</span>}
+          </span>
+          {updateAvailable &&
+            (isCompact ? (
+              <span className="w-2 h-2 rounded-full bg-sky-500 absolute top-1.5 right-2" />
+            ) : (
+              <span className="px-1.5 py-0.5 rounded-full text-[9px] font-semibold uppercase bg-sky-500/20 text-sky-400 border border-sky-500/35 leading-none shrink-0">
+                Update
+              </span>
+            ))}
         </button>
       </div>
     </aside>

@@ -3,7 +3,7 @@ pub mod scanner;
 
 use std::path::Path;
 
-pub use cleanup::CleanupManager;
+pub use cleanup::{get_cleanup_presets, scan_dev_artifacts, CleanupManager};
 pub use scanner::DiskScanManager;
 
 /// Removes Windows `\\?\` verbatim path prefixes for display and shell commands.

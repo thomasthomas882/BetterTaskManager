@@ -7,10 +7,10 @@ use windows_sys::Wdk::Graphics::Direct3D::{
     KMTQAITYPE_ADAPTERADDRESS,
 };
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, GlobalFree, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND,
-    ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS,
-    ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_NOT_ACTIVE, ERROR_SUCCESS, HANDLE, HWND, LPARAM,
-    LUID,
+    CloseHandle, FreeLibrary, GetLastError, GlobalFree, LocalFree, ERROR_ACCESS_DENIED,
+    ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA,
+    ERROR_NO_MORE_ITEMS, ERROR_SERVICE_ALREADY_RUNNING, ERROR_SERVICE_NOT_ACTIVE, ERROR_SUCCESS,
+    HANDLE, HMODULE, HWND, LPARAM, LUID,
 };
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     FreeMibTable, GetExtendedTcpTable, GetExtendedUdpTable, GetIfTable2, MIB_IF_TABLE2,
@@ -28,9 +28,13 @@ use windows_sys::Win32::NetworkManagement::Ndis::{
 use windows_sys::Win32::Security::{
     GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
 };
+use windows_sys::Win32::Storage::FileSystem::{
+    GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+};
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
 };
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
 use windows_sys::Win32::System::Performance::{
@@ -38,10 +42,18 @@ use windows_sys::Win32::System::Performance::{
     PdhOpenQueryW, PdhRemoveCounter, PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA,
     PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_LARGE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
 };
+use windows_sys::Win32::System::Power::{
+    PowerEnumerate, PowerGetActiveScheme, PowerReadFriendlyName, PowerSetActiveScheme,
+    ACCESS_SCHEME,
+};
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegEnumValueW, RegOpenKeyExW, RegSetValueExW,
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegEnumValueW, RegOpenKeyExW, RegSetValueExW,
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_READ, KEY_SET_VALUE,
     REG_BINARY, REG_EXPAND_SZ, REG_SZ,
+};
+use windows_sys::Win32::System::RestartManager::{
+    RmEndSession, RmGetList, RmRegisterResources, RmStartSession, CCH_RM_SESSION_KEY,
+    RM_PROCESS_INFO,
 };
 use windows_sys::Win32::System::Services::{
     ChangeServiceConfig2W, ChangeServiceConfigW, CloseServiceHandle, ControlService,
@@ -62,10 +74,11 @@ use windows_sys::Win32::System::Threading::{
     SetPriorityClass, SetProcessAffinityMask, TerminateProcess, ABOVE_NORMAL_PRIORITY_CLASS,
     BELOW_NORMAL_PRIORITY_CLASS, HIGH_PRIORITY_CLASS, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_SET_LIMITED_INFORMATION,
-    PROCESS_TERMINATE, REALTIME_PRIORITY_CLASS,
+    PROCESS_SUSPEND_RESUME, PROCESS_TERMINATE, REALTIME_PRIORITY_CLASS,
 };
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowThreadProcessId, PostMessageW, WM_CLOSE,
+    EnumWindows, GetWindowThreadProcessId, PostMessageW, SW_SHOWNORMAL, WM_CLOSE,
 };
 
 use crate::error::AppError;
@@ -1344,7 +1357,7 @@ fn enum_run_key(
 
         out.push(StartupEntry {
             id: format!("{}::{name}", source.as_key()),
-            publisher: crate::platform::infer_publisher(exe_path.as_deref(), &name),
+            publisher: resolve_startup_publisher(exe_path.as_deref(), &name),
             impact: crate::platform::estimate_startup_impact(&name, &command, enabled),
             name,
             command,
@@ -1395,7 +1408,7 @@ fn enum_startup_folder(
 
         out.push(StartupEntry {
             id: format!("{}::{file_name}", source.as_key()),
-            publisher: crate::platform::infer_publisher(Some(&cmd), &display),
+            publisher: resolve_startup_publisher(Some(&cmd), &display),
             impact: crate::platform::estimate_startup_impact(&display, &cmd, enabled),
             name: display,
             command: cmd.clone(),
@@ -2122,4 +2135,1140 @@ $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
+}
+
+// ---------------------------------------------------------------------------
+// PE FileVersionInfo CompanyName Publisher Lookup
+// ---------------------------------------------------------------------------
+
+fn read_pe_company_name(path: &str) -> Option<String> {
+    let ext_lc = path.rsplit('.').next()?.to_ascii_lowercase();
+    if ext_lc != "exe" && ext_lc != "dll" && ext_lc != "sys" {
+        return None;
+    }
+    if !std::path::Path::new(path).is_file() {
+        return None;
+    }
+
+    let path_w = to_wide_null(path);
+    let mut handle: u32 = 0;
+    let size = unsafe { GetFileVersionInfoSizeW(path_w.as_ptr(), &mut handle) };
+    if size == 0 || size > 16 * 1024 * 1024 {
+        return None;
+    }
+
+    let mut buffer = vec![0u8; size as usize];
+    let ok = unsafe {
+        GetFileVersionInfoW(path_w.as_ptr(), handle, size, buffer.as_mut_ptr().cast())
+    };
+    if ok == 0 {
+        return None;
+    }
+
+    let mut langs: Vec<(u16, u16)> = Vec::new();
+    let trans_key = to_wide_null(r"\VarFileInfo\Translation");
+    let mut trans_ptr: *mut core::ffi::c_void = null_mut();
+    let mut trans_len: u32 = 0;
+    if unsafe {
+        VerQueryValueW(
+            buffer.as_ptr().cast(),
+            trans_key.as_ptr(),
+            &mut trans_ptr,
+            &mut trans_len,
+        )
+    } != 0
+        && !trans_ptr.is_null()
+        && trans_len >= 4
+    {
+        let count = (trans_len as usize) / 4;
+        let words = unsafe { std::slice::from_raw_parts(trans_ptr.cast::<u16>(), count * 2) };
+        for chunk in words.chunks_exact(2) {
+            langs.push((chunk[0], chunk[1]));
+        }
+    }
+
+    for fallback in [(0x0409u16, 0x04B0u16), (0x0409u16, 0x04E4u16)] {
+        if !langs.contains(&fallback) {
+            langs.push(fallback);
+        }
+    }
+
+    for (lang, cp) in langs {
+        let query = to_wide_null(&format!(r"\StringFileInfo\{lang:04X}{cp:04X}\CompanyName"));
+        let mut val_ptr: *mut core::ffi::c_void = null_mut();
+        let mut val_len: u32 = 0;
+        let found = unsafe {
+            VerQueryValueW(
+                buffer.as_ptr().cast(),
+                query.as_ptr(),
+                &mut val_ptr,
+                &mut val_len,
+            )
+        };
+        if found != 0 && !val_ptr.is_null() && val_len > 0 {
+            let slice =
+                unsafe { std::slice::from_raw_parts(val_ptr.cast::<u16>(), val_len as usize) };
+            let text = String::from_utf16_lossy(slice)
+                .trim_matches('\0')
+                .trim()
+                .to_string();
+            if !text.is_empty() {
+                return Some(text);
+            }
+        }
+    }
+
+    None
+}
+
+fn resolve_startup_publisher(exe_path: Option<&str>, name: &str) -> Option<String> {
+    if let Some(p) = exe_path {
+        if let Some(company) = read_pe_company_name(p) {
+            return Some(company);
+        }
+    }
+    crate::platform::infer_publisher(exe_path, name)
+}
+
+// ---------------------------------------------------------------------------
+// UAC Elevation Relaunch & External Browser URL Opener
+// ---------------------------------------------------------------------------
+
+pub fn launch_elevated_self() -> Result<(), AppError> {
+    let exe = std::env::current_exe().map_err(|err| AppError::OsError {
+        message: format!("Failed to resolve executable path for elevation: {err}"),
+        code: err.raw_os_error(),
+    })?;
+    let exe_w = to_wide_null(&exe.to_string_lossy());
+    let verb_w = to_wide_null("runas");
+
+    let rc = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            verb_w.as_ptr(),
+            exe_w.as_ptr(),
+            null_mut(),
+            null_mut(),
+            SW_SHOWNORMAL,
+        )
+    } as isize;
+
+    if rc <= 32 {
+        let code = unsafe { GetLastError() };
+        if rc == 5 || code == 5 || code == 1223 {
+            return Err(AppError::PermissionDenied {
+                message: "UAC elevation prompt was canceled or denied.".to_string(),
+                hint: "Click 'Yes' on the Windows User Account Control prompt to restart as Administrator.".to_string(),
+            });
+        }
+        return Err(AppError::OsError {
+            message: format!("Failed to relaunch as Administrator (ShellExecuteW code {rc}, Win32 error {code})."),
+            code: Some(code as i32),
+        });
+    }
+    Ok(())
+}
+
+pub fn open_external_url(url: &str) -> Result<(), AppError> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err(AppError::InvalidInput {
+            message: "Only http:// and https:// URLs can be opened externally.".to_string(),
+        });
+    }
+    let verb_w = to_wide_null("open");
+    let url_w = to_wide_null(trimmed);
+    let rc = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            verb_w.as_ptr(),
+            url_w.as_ptr(),
+            null_mut(),
+            null_mut(),
+            SW_SHOWNORMAL,
+        )
+    } as isize;
+    if rc <= 32 {
+        let code = unsafe { GetLastError() };
+        return Err(AppError::OsError {
+            message: format!("Windows could not open the URL (code {rc}, Win32 error {code})."),
+            code: Some(code as i32),
+        });
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Launch at Windows Login (HKCU Run + StartupApproved)
+// ---------------------------------------------------------------------------
+
+const BTM_RUN_VALUE_NAME: &str = "BetterTaskManager";
+
+pub fn sync_launch_at_login(enabled: bool, minimized: bool) -> Result<(), AppError> {
+    let subkey_w = to_wide_null(RUN_KEY_PATH);
+    let name_w = to_wide_null(BTM_RUN_VALUE_NAME);
+    let mut hkey: HKEY = null_mut();
+    let mut disp: u32 = 0;
+
+    let status = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            subkey_w.as_ptr(),
+            0,
+            null_mut(),
+            0,
+            KEY_SET_VALUE | KEY_QUERY_VALUE,
+            null_mut(),
+            &mut hkey,
+            &mut disp,
+        )
+    };
+    if status != ERROR_SUCCESS || hkey.is_null() {
+        return Err(AppError::OsError {
+            message: format!("Failed to open HKCU Run key (error {status})."),
+            code: Some(status as i32),
+        });
+    }
+    let _run_guard = OwnedRegKey(hkey);
+
+    if !enabled {
+        let del_rc = unsafe { RegDeleteValueW(hkey, name_w.as_ptr()) };
+        if del_rc != ERROR_SUCCESS && del_rc != ERROR_FILE_NOT_FOUND {
+            return Err(AppError::OsError {
+                message: format!("Failed to remove startup entry (error {del_rc})."),
+                code: Some(del_rc as i32),
+            });
+        }
+        return Ok(());
+    }
+
+    let exe = std::env::current_exe().map_err(|err| AppError::OsError {
+        message: format!("Failed to resolve executable path: {err}"),
+        code: err.raw_os_error(),
+    })?;
+    let exe_str = exe.to_string_lossy();
+    let cmd = if minimized {
+        format!("\"{exe_str}\" --minimized")
+    } else {
+        format!("\"{exe_str}\"")
+    };
+    let cmd_w = to_wide_null(&cmd);
+    let byte_len = (cmd_w.len() * std::mem::size_of::<u16>()) as u32;
+
+    let set_rc = unsafe {
+        RegSetValueExW(
+            hkey,
+            name_w.as_ptr(),
+            0,
+            REG_SZ,
+            cmd_w.as_ptr().cast(),
+            byte_len,
+        )
+    };
+    if set_rc != ERROR_SUCCESS {
+        return Err(AppError::OsError {
+            message: format!("Failed to save launch-at-login value (error {set_rc})."),
+            code: Some(set_rc as i32),
+        });
+    }
+
+    // Ensure Task Manager StartupApproved\Run marks BetterTaskManager as enabled.
+    let approved_subkey_w = to_wide_null(APPROVED_RUN_PATH);
+    let mut approved_key: HKEY = null_mut();
+    let app_rc = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            approved_subkey_w.as_ptr(),
+            0,
+            null_mut(),
+            0,
+            KEY_SET_VALUE,
+            null_mut(),
+            &mut approved_key,
+            &mut disp,
+        )
+    };
+    if app_rc == ERROR_SUCCESS && !approved_key.is_null() {
+        let _approved_guard = OwnedRegKey(approved_key);
+        let bytes = crate::platform::build_startup_approved_bytes(true, 0);
+        unsafe {
+            let _ = RegSetValueExW(
+                approved_key,
+                name_w.as_ptr(),
+                0,
+                REG_BINARY,
+                bytes.as_ptr(),
+                bytes.len() as u32,
+            );
+        }
+    }
+
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Dynamic NVML GPU Hardware Sensors (zero extra crates, NVIDIA driver DLL)
+// ---------------------------------------------------------------------------
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NvmlPciInfo {
+    bus_id_legacy: [u8; 16],
+    domain: u32,
+    bus: u32,
+    device: u32,
+    pci_device_id: u32,
+    pci_sub_system_id: u32,
+    bus_id: [u8; 32],
+    _pad: [u8; 64],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NvmlUtilization {
+    gpu: u32,
+    memory: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NvmlMemory {
+    total: u64,
+    free: u64,
+    used: u64,
+}
+
+type NvmlHandle = *mut core::ffi::c_void;
+type FnNvmlInit = unsafe extern "C" fn() -> i32;
+type FnNvmlShutdown = unsafe extern "C" fn() -> i32;
+type FnNvmlDeviceGetCount = unsafe extern "C" fn(*mut u32) -> i32;
+type FnNvmlDeviceGetHandleByIndex = unsafe extern "C" fn(u32, *mut NvmlHandle) -> i32;
+type FnNvmlDeviceGetName = unsafe extern "C" fn(NvmlHandle, *mut u8, u32) -> i32;
+type FnNvmlDeviceGetPciInfo = unsafe extern "C" fn(NvmlHandle, *mut NvmlPciInfo) -> i32;
+type FnNvmlDeviceGetTemperature = unsafe extern "C" fn(NvmlHandle, i32, *mut u32) -> i32;
+type FnNvmlDeviceGetFanSpeed = unsafe extern "C" fn(NvmlHandle, *mut u32) -> i32;
+type FnNvmlDeviceGetClockInfo = unsafe extern "C" fn(NvmlHandle, i32, *mut u32) -> i32;
+type FnNvmlDeviceGetPowerUsage = unsafe extern "C" fn(NvmlHandle, *mut u32) -> i32;
+type FnNvmlDeviceGetEnforcedPowerLimit = unsafe extern "C" fn(NvmlHandle, *mut u32) -> i32;
+type FnNvmlDeviceGetUtilizationRates = unsafe extern "C" fn(NvmlHandle, *mut NvmlUtilization) -> i32;
+type FnNvmlDeviceGetMemoryInfo = unsafe extern "C" fn(NvmlHandle, *mut NvmlMemory) -> i32;
+
+#[derive(Debug, Clone, Default)]
+pub struct WinNvmlSample {
+    pub pci_bus: u32,
+    pub pci_device: u32,
+    pub name: String,
+    pub temperature_c: Option<f32>,
+    pub fan_speed_percent: Option<u32>,
+    pub core_clock_mhz: Option<u32>,
+    pub memory_clock_mhz: Option<u32>,
+    pub power_draw_watts: Option<f32>,
+    pub power_limit_watts: Option<f32>,
+    pub usage_percent: Option<f32>,
+    pub used_memory_bytes: Option<u64>,
+    pub total_memory_bytes: Option<u64>,
+}
+
+pub struct WinNvmlMonitor {
+    module: HMODULE,
+    shutdown: Option<FnNvmlShutdown>,
+    get_count: FnNvmlDeviceGetCount,
+    get_handle: FnNvmlDeviceGetHandleByIndex,
+    get_name: Option<FnNvmlDeviceGetName>,
+    get_pci: Option<FnNvmlDeviceGetPciInfo>,
+    get_temp: Option<FnNvmlDeviceGetTemperature>,
+    get_fan: Option<FnNvmlDeviceGetFanSpeed>,
+    get_clock: Option<FnNvmlDeviceGetClockInfo>,
+    get_power: Option<FnNvmlDeviceGetPowerUsage>,
+    get_power_limit: Option<FnNvmlDeviceGetEnforcedPowerLimit>,
+    get_util: Option<FnNvmlDeviceGetUtilizationRates>,
+    get_mem: Option<FnNvmlDeviceGetMemoryInfo>,
+}
+
+impl WinNvmlMonitor {
+    pub fn new() -> Option<Self> {
+        unsafe {
+            let candidates = [
+                "nvml.dll",
+                r"C:\Program Files\NVIDIA Corporation\NVSMI\nvml.dll",
+            ];
+            let mut module: HMODULE = null_mut();
+            for path in candidates {
+                let w = to_wide_null(path);
+                let h = LoadLibraryW(w.as_ptr());
+                if !h.is_null() {
+                    module = h;
+                    break;
+                }
+            }
+            if module.is_null() {
+                return None;
+            }
+
+            macro_rules! load_opt {
+                ($sym:literal, $ty:ty) => {{
+                    let p = GetProcAddress(module, concat!($sym, "\0").as_ptr());
+                    p.map(|f| std::mem::transmute::<_, $ty>(f))
+                }};
+            }
+
+            let init: Option<FnNvmlInit> = load_opt!("nvmlInit_v2", FnNvmlInit);
+            let init = init.or_else(|| load_opt!("nvmlInit", FnNvmlInit));
+            let shutdown: Option<FnNvmlShutdown> = load_opt!("nvmlShutdown", FnNvmlShutdown);
+            let get_count: Option<FnNvmlDeviceGetCount> =
+                load_opt!("nvmlDeviceGetCount_v2", FnNvmlDeviceGetCount)
+                    .or_else(|| load_opt!("nvmlDeviceGetCount", FnNvmlDeviceGetCount));
+            let get_handle: Option<FnNvmlDeviceGetHandleByIndex> =
+                load_opt!("nvmlDeviceGetHandleByIndex_v2", FnNvmlDeviceGetHandleByIndex)
+                    .or_else(|| load_opt!("nvmlDeviceGetHandleByIndex", FnNvmlDeviceGetHandleByIndex));
+
+            let (Some(init), Some(get_count), Some(get_handle)) = (init, get_count, get_handle)
+            else {
+                let _ = FreeLibrary(module);
+                return None;
+            };
+
+            if init() != 0 {
+                let _ = FreeLibrary(module);
+                return None;
+            }
+
+            Some(Self {
+                module,
+                shutdown,
+                get_count,
+                get_handle,
+                get_name: load_opt!("nvmlDeviceGetName", FnNvmlDeviceGetName),
+                get_pci: load_opt!("nvmlDeviceGetPciInfo_v3", FnNvmlDeviceGetPciInfo)
+                    .or_else(|| load_opt!("nvmlDeviceGetPciInfo_v2", FnNvmlDeviceGetPciInfo))
+                    .or_else(|| load_opt!("nvmlDeviceGetPciInfo", FnNvmlDeviceGetPciInfo)),
+                get_temp: load_opt!("nvmlDeviceGetTemperature", FnNvmlDeviceGetTemperature),
+                get_fan: load_opt!("nvmlDeviceGetFanSpeed", FnNvmlDeviceGetFanSpeed),
+                get_clock: load_opt!("nvmlDeviceGetClockInfo", FnNvmlDeviceGetClockInfo),
+                get_power: load_opt!("nvmlDeviceGetPowerUsage", FnNvmlDeviceGetPowerUsage),
+                get_power_limit: load_opt!(
+                    "nvmlDeviceGetEnforcedPowerLimit",
+                    FnNvmlDeviceGetEnforcedPowerLimit
+                ),
+                get_util: load_opt!(
+                    "nvmlDeviceGetUtilizationRates",
+                    FnNvmlDeviceGetUtilizationRates
+                ),
+                get_mem: load_opt!("nvmlDeviceGetMemoryInfo", FnNvmlDeviceGetMemoryInfo),
+            })
+        }
+    }
+
+    pub fn sample(&self) -> Vec<WinNvmlSample> {
+        let mut count: u32 = 0;
+        if unsafe { (self.get_count)(&mut count) } != 0 || count == 0 {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(count.min(8) as usize);
+        for idx in 0..count.min(8) {
+            let mut dev: NvmlHandle = null_mut();
+            if unsafe { (self.get_handle)(idx, &mut dev) } != 0 || dev.is_null() {
+                continue;
+            }
+            let mut sample = WinNvmlSample::default();
+
+            if let Some(f) = self.get_name {
+                let mut buf = [0u8; 96];
+                if unsafe { f(dev, buf.as_mut_ptr(), buf.len() as u32) } == 0 {
+                    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+                    sample.name = String::from_utf8_lossy(&buf[..end]).trim().to_string();
+                }
+            }
+            if let Some(f) = self.get_pci {
+                let mut pci: NvmlPciInfo = unsafe { std::mem::zeroed() };
+                if unsafe { f(dev, &mut pci) } == 0 {
+                    sample.pci_bus = pci.bus;
+                    sample.pci_device = pci.device;
+                }
+            }
+            if let Some(f) = self.get_temp {
+                let mut t: u32 = 0;
+                // NVML_TEMPERATURE_GPU = 0
+                if unsafe { f(dev, 0, &mut t) } == 0 {
+                    sample.temperature_c = Some(t as f32);
+                }
+            }
+            if let Some(f) = self.get_fan {
+                let mut fan: u32 = 0;
+                if unsafe { f(dev, &mut fan) } == 0 {
+                    sample.fan_speed_percent = Some(fan.min(100));
+                }
+            }
+            if let Some(f) = self.get_clock {
+                let mut core_clk: u32 = 0;
+                let mut mem_clk: u32 = 0;
+                // NVML_CLOCK_GRAPHICS = 0, NVML_CLOCK_MEM = 2
+                if unsafe { f(dev, 0, &mut core_clk) } == 0 {
+                    sample.core_clock_mhz = Some(core_clk);
+                }
+                if unsafe { f(dev, 2, &mut mem_clk) } == 0 {
+                    sample.memory_clock_mhz = Some(mem_clk);
+                }
+            }
+            if let Some(f) = self.get_power {
+                let mut mw: u32 = 0;
+                if unsafe { f(dev, &mut mw) } == 0 {
+                    sample.power_draw_watts = Some(mw as f32 / 1000.0);
+                }
+            }
+            if let Some(f) = self.get_power_limit {
+                let mut mw: u32 = 0;
+                if unsafe { f(dev, &mut mw) } == 0 {
+                    sample.power_limit_watts = Some(mw as f32 / 1000.0);
+                }
+            }
+            if let Some(f) = self.get_util {
+                let mut u: NvmlUtilization = unsafe { std::mem::zeroed() };
+                if unsafe { f(dev, &mut u) } == 0 {
+                    sample.usage_percent = Some((u.gpu as f32).clamp(0.0, 100.0));
+                }
+            }
+            if let Some(f) = self.get_mem {
+                let mut m: NvmlMemory = unsafe { std::mem::zeroed() };
+                if unsafe { f(dev, &mut m) } == 0 && m.total > 0 {
+                    sample.used_memory_bytes = Some(m.used);
+                    sample.total_memory_bytes = Some(m.total);
+                }
+            }
+            out.push(sample);
+        }
+        out
+    }
+}
+
+impl Drop for WinNvmlMonitor {
+    fn drop(&mut self) {
+        unsafe {
+            if let Some(shutdown) = self.shutdown {
+                let _ = shutdown();
+            }
+            if !self.module.is_null() {
+                let _ = FreeLibrary(self.module);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Windows Power Plans (powrprof.dll via Win32::System::Power)
+// ---------------------------------------------------------------------------
+
+fn read_power_friendly_name(guid: &windows_sys::core::GUID) -> String {
+    let mut size: u32 = 0;
+    unsafe {
+        let _ = PowerReadFriendlyName(null_mut(), guid, null_mut(), null_mut(), null_mut(), &mut size);
+    }
+    if size == 0 || size > 4096 {
+        return crate::platform::format_windows_guid_parts(guid.data1, guid.data2, guid.data3, guid.data4);
+    }
+    let mut buf = vec![0u8; size as usize];
+    let rc = unsafe {
+        PowerReadFriendlyName(
+            null_mut(),
+            guid,
+            null_mut(),
+            null_mut(),
+            buf.as_mut_ptr(),
+            &mut size,
+        )
+    };
+    if rc != ERROR_SUCCESS {
+        return crate::platform::format_windows_guid_parts(guid.data1, guid.data2, guid.data3, guid.data4);
+    }
+    let words = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u16>(), (size as usize) / 2) };
+    let name = String::from_utf16_lossy(words)
+        .trim_end_matches('\0')
+        .trim()
+        .to_string();
+    if name.is_empty() {
+        crate::platform::format_windows_guid_parts(guid.data1, guid.data2, guid.data3, guid.data4)
+    } else {
+        name
+    }
+}
+
+pub fn list_power_plans() -> Result<crate::models::PowerPlansSnapshot, AppError> {
+    use crate::models::{FocusModeStatus, PowerPlanInfo, PowerPlansSnapshot};
+
+    let mut active_ptr: *mut windows_sys::core::GUID = null_mut();
+    let active_guid = if unsafe { PowerGetActiveScheme(null_mut(), &mut active_ptr) } == ERROR_SUCCESS
+        && !active_ptr.is_null()
+    {
+        let g = unsafe { *active_ptr };
+        unsafe {
+            let _ = LocalFree(active_ptr.cast());
+        }
+        Some(crate::platform::format_windows_guid_parts(
+            g.data1, g.data2, g.data3, g.data4,
+        ))
+    } else {
+        None
+    };
+
+    let mut plans = Vec::new();
+    let mut idx: u32 = 0;
+    loop {
+        let mut guid: windows_sys::core::GUID = unsafe { std::mem::zeroed() };
+        let mut buf_size = std::mem::size_of::<windows_sys::core::GUID>() as u32;
+        let rc = unsafe {
+            PowerEnumerate(
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                ACCESS_SCHEME,
+                idx,
+                (&mut guid as *mut windows_sys::core::GUID).cast(),
+                &mut buf_size,
+            )
+        };
+        if rc == ERROR_NO_MORE_ITEMS {
+            break;
+        }
+        idx += 1;
+        if rc != ERROR_SUCCESS {
+            if idx > 64 {
+                break;
+            }
+            continue;
+        }
+        let guid_str = crate::platform::format_windows_guid_parts(
+            guid.data1, guid.data2, guid.data3, guid.data4,
+        );
+        let name = read_power_friendly_name(&guid);
+        let active = active_guid
+            .as_deref()
+            .map(|a| a.eq_ignore_ascii_case(&guid_str))
+            .unwrap_or(false);
+        plans.push(PowerPlanInfo {
+            guid: guid_str,
+            name,
+            active,
+        });
+    }
+
+    Ok(PowerPlansSnapshot {
+        supported: true,
+        active_guid,
+        plans,
+        focus_mode: FocusModeStatus {
+            active: false,
+            manual_active: false,
+            matched_process: None,
+            active_power_plan_guid: None,
+            previous_power_plan_guid: None,
+            previous_power_plan_name: None,
+            suppressing_alert_notifications: false,
+        },
+        note: None,
+    })
+}
+
+pub fn set_active_power_plan(guid_str: &str) -> Result<String, AppError> {
+    let (data1, data2, data3, data4) = crate::platform::parse_windows_guid_parts(guid_str)
+        .ok_or_else(|| AppError::InvalidInput {
+            message: format!("Invalid Windows power plan GUID '{guid_str}'."),
+        })?;
+    let guid = windows_sys::core::GUID {
+        data1,
+        data2,
+        data3,
+        data4,
+    };
+    let rc = unsafe { PowerSetActiveScheme(null_mut(), &guid) };
+    if rc != ERROR_SUCCESS {
+        if rc == ERROR_ACCESS_DENIED {
+            return Err(AppError::PermissionDenied {
+                message: format!("Windows denied permission to switch power plan '{guid_str}' (Error 5: Access Denied)."),
+                hint: "Restart Better Task Manager as Administrator to change restricted power schemes.".to_string(),
+            });
+        }
+        return Err(AppError::OsError {
+            message: format!("Failed to activate power plan '{guid_str}' (Windows error {rc})."),
+            code: Some(rc as i32),
+        });
+    }
+    Ok(format!("Switched power plan to {}.", read_power_friendly_name(&guid)))
+}
+
+// ---------------------------------------------------------------------------
+// Process Suspend / Resume (ntdll NtSuspendProcess / NtResumeProcess)
+// ---------------------------------------------------------------------------
+
+type FnNtProcessOp = unsafe extern "system" fn(HANDLE) -> i32;
+
+pub fn set_process_suspended(pid: u32, suspended: bool) -> Result<ProcessActionResult, AppError> {
+    if pid == 0 || pid == 4 || pid == std::process::id() {
+        return Err(AppError::PermissionDenied {
+            message: format!("Cannot suspend or resume protected PID {pid}."),
+            hint: "Kernel processes and Better Task Manager itself are protected.".to_string(),
+        });
+    }
+
+    let handle = unsafe { OpenProcess(PROCESS_SUSPEND_RESUME, 0, pid) };
+    if handle.is_null() {
+        let code = unsafe { GetLastError() };
+        if code == ERROR_ACCESS_DENIED {
+            return Err(AppError::PermissionDenied {
+                message: format!(
+                    "Windows denied permission to {} PID {pid} (Error 5: Access Denied).",
+                    if suspended { "suspend" } else { "resume" }
+                ),
+                hint: "Run Better Task Manager as Administrator for elevated processes; PPL/system processes remain protected.".to_string(),
+            });
+        }
+        return Err(AppError::OsError {
+            message: format!("Failed to open PID {pid} for suspend/resume (Win32 error {code})."),
+            code: Some(code as i32),
+        });
+    }
+    let _guard = OwnedHandle(handle);
+
+    let ntdll_w = to_wide_null("ntdll.dll");
+    let ntdll = unsafe { GetModuleHandleW(ntdll_w.as_ptr()) };
+    if ntdll.is_null() {
+        return Err(AppError::OsError {
+            message: "Could not locate ntdll.dll.".to_string(),
+            code: None,
+        });
+    }
+    let sym = if suspended {
+        b"NtSuspendProcess\0".as_ptr()
+    } else {
+        b"NtResumeProcess\0".as_ptr()
+    };
+    let proc_addr = unsafe { GetProcAddress(ntdll, sym) }.ok_or_else(|| AppError::OsError {
+        message: "Required ntdll suspend/resume routine was unavailable.".to_string(),
+        code: None,
+    })?;
+    let func: FnNtProcessOp = unsafe { std::mem::transmute(proc_addr) };
+    let status = unsafe { func(handle) };
+    if status != 0 {
+        // STATUS_ACCESS_DENIED = 0xC0000022
+        if status == 0xC000_0022u32 as i32 {
+            return Err(AppError::PermissionDenied {
+                message: format!("Windows denied permission to {} PID {pid} (Access Denied).", if suspended { "suspend" } else { "resume" }),
+                hint: "Restart Better Task Manager as Administrator for elevated processes.".to_string(),
+            });
+        }
+        return Err(AppError::OsError {
+            message: format!("NTSTATUS error 0x{:08X} updating suspend state for PID {pid}.", status as u32),
+            code: Some(status),
+        });
+    }
+
+    Ok(ProcessActionResult {
+        pid,
+        action: if suspended { "suspend" } else { "resume" }.to_string(),
+        message: if suspended {
+            format!("Suspended PID {pid}.")
+        } else {
+            format!("Resumed PID {pid}.")
+        },
+        new_priority: None,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// File Lock Lookup (Windows Restart Manager API)
+// ---------------------------------------------------------------------------
+
+struct OwnedRmSession(u32);
+impl Drop for OwnedRmSession {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = RmEndSession(self.0);
+        }
+    }
+}
+
+pub fn find_file_locks(path: &str) -> Result<crate::models::FileLockLookupResult, AppError> {
+    use crate::models::{FileLockHolder, FileLockLookupResult};
+
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput {
+            message: "File or folder path cannot be empty.".to_string(),
+        });
+    }
+
+    let mut session_handle: u32 = 0;
+    let mut session_key = [0u16; (CCH_RM_SESSION_KEY as usize) + 1];
+    let rc = unsafe { RmStartSession(&mut session_handle, 0, session_key.as_mut_ptr()) };
+    if rc != ERROR_SUCCESS {
+        return Err(AppError::OsError {
+            message: format!("Failed to start Windows Restart Manager session (error {rc})."),
+            code: Some(rc as i32),
+        });
+    }
+    let _session = OwnedRmSession(session_handle);
+
+    let file_w = to_wide_null(trimmed);
+    let files = [file_w.as_ptr()];
+    let reg_rc = unsafe {
+        RmRegisterResources(
+            session_handle,
+            1,
+            files.as_ptr(),
+            0,
+            null_mut(),
+            0,
+            null_mut(),
+        )
+    };
+    if reg_rc != ERROR_SUCCESS {
+        return Err(AppError::OsError {
+            message: format!("Restart Manager could not inspect '{trimmed}' (error {reg_rc})."),
+            code: Some(reg_rc as i32),
+        });
+    }
+
+    let mut needed: u32 = 0;
+    let mut proc_info_count: u32 = 0;
+    let mut reboot_reasons: u32 = 0;
+    let first_rc = unsafe {
+        RmGetList(
+            session_handle,
+            &mut needed,
+            &mut proc_info_count,
+            null_mut(),
+            &mut reboot_reasons,
+        )
+    };
+
+    if first_rc == ERROR_SUCCESS && needed == 0 {
+        return Ok(FileLockLookupResult {
+            path: trimmed.to_string(),
+            supported: true,
+            holders: Vec::new(),
+            note: Some("No processes reported locking this file via Restart Manager.".to_string()),
+        });
+    }
+    if first_rc != ERROR_MORE_DATA && first_rc != ERROR_SUCCESS {
+        return Err(AppError::OsError {
+            message: format!("Restart Manager lookup failed (error {first_rc})."),
+            code: Some(first_rc as i32),
+        });
+    }
+
+    let mut infos: Vec<RM_PROCESS_INFO> =
+        vec![unsafe { std::mem::zeroed() }; needed as usize];
+    proc_info_count = needed;
+    let second_rc = unsafe {
+        RmGetList(
+            session_handle,
+            &mut needed,
+            &mut proc_info_count,
+            infos.as_mut_ptr(),
+            &mut reboot_reasons,
+        )
+    };
+    if second_rc != ERROR_SUCCESS {
+        return Err(AppError::OsError {
+            message: format!("Restart Manager failed retrieving lock list (error {second_rc})."),
+            code: Some(second_rc as i32),
+        });
+    }
+
+    let mut holders = Vec::with_capacity(proc_info_count as usize);
+    for info in infos.into_iter().take(proc_info_count as usize) {
+        let name = {
+            let end = info
+                .strAppName
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(info.strAppName.len());
+            String::from_utf16_lossy(&info.strAppName[..end])
+                .trim()
+                .to_string()
+        };
+        let svc_raw = {
+            let end = info
+                .strServiceShortName
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(info.strServiceShortName.len());
+            String::from_utf16_lossy(&info.strServiceShortName[..end])
+                .trim()
+                .to_string()
+        };
+        let app_type = match info.ApplicationType {
+            1 => "Main Window",
+            2 => "Other Window",
+            3 => "Service",
+            4 => "Explorer",
+            5 => "Console",
+            1000 => "Critical",
+            _ => "Application",
+        }
+        .to_string();
+        holders.push(FileLockHolder {
+            pid: info.Process.dwProcessId,
+            name: if name.is_empty() {
+                format!("PID {}", info.Process.dwProcessId)
+            } else {
+                name
+            },
+            app_type,
+            service_name: if svc_raw.is_empty() {
+                None
+            } else {
+                Some(svc_raw)
+            },
+        });
+    }
+
+    Ok(FileLockLookupResult {
+        path: trimmed.to_string(),
+        supported: true,
+        holders,
+        note: None,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Windows Scheduled Tasks Manager (PowerShell env-var safe bridge)
+// ---------------------------------------------------------------------------
+
+pub fn list_scheduled_tasks() -> Result<crate::models::ScheduledTasksSnapshot, AppError> {
+    use crate::models::{ScheduledTaskEntry, ScheduledTaskState, ScheduledTasksSnapshot};
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let ps_script = r#"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$ErrorActionPreference = 'SilentlyContinue'
+$tasks = Get-ScheduledTask | ForEach-Object {
+  $info = Get-ScheduledTaskInfo -TaskName $_.TaskName -TaskPath $_.TaskPath -ErrorAction SilentlyContinue
+  $acts = ($_.Actions | ForEach-Object {
+    if ($_.Execute) { ($_.Execute + ' ' + ($_.Arguments -join ' ')).Trim() }
+    elseif ($_.ClassId) { 'COM ' + $_.ClassId }
+    else { '' }
+  }) -join ' | '
+  [pscustomobject]@{
+    name = [string]$_.TaskName
+    path = [string]$_.TaskPath
+    state = [string]$_.State
+    author = if ($_.Author) { [string]$_.Author } else { $null }
+    description = if ($_.Description) { [string]$_.Description } else { $null }
+    actions = [string]$acts
+    lastRunTime = if ($info -and $info.LastRunTime -and $info.LastRunTime.Year -gt 1999) { $info.LastRunTime.ToString('o') } else { $null }
+    nextRunTime = if ($info -and $info.NextRunTime -and $info.NextRunTime.Year -gt 1999) { $info.NextRunTime.ToString('o') } else { $null }
+    lastTaskResult = if ($info) { [int64]$info.LastTaskResult } else { $null }
+  }
+}
+@($tasks) | ConvertTo-Json -Compress -Depth 3
+"#;
+
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|err| AppError::OsError {
+            message: format!("Failed to query Windows Task Scheduler: {err}"),
+            code: err.raw_os_error(),
+        })?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(AppError::OsError {
+            message: if stderr.is_empty() {
+                "Task Scheduler query exited with an error.".to_string()
+            } else {
+                stderr
+            },
+            code: output.status.code(),
+        });
+    }
+
+    let raw_json = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let parsed: Vec<serde_json::Value> = if raw_json.is_empty() {
+        Vec::new()
+    } else if raw_json.starts_with('[') {
+        serde_json::from_str(&raw_json).unwrap_or_default()
+    } else {
+        serde_json::from_str::<serde_json::Value>(&raw_json)
+            .map(|v| vec![v])
+            .unwrap_or_default()
+    };
+
+    let mut entries = Vec::with_capacity(parsed.len());
+    for item in parsed {
+        let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let path = item.get("path").and_then(|v| v.as_str()).unwrap_or("\\").to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let state_str = item.get("state").and_then(|v| v.as_str()).unwrap_or("");
+        let state = match state_str.to_ascii_lowercase().as_str() {
+            "ready" | "3" => ScheduledTaskState::Ready,
+            "running" | "4" => ScheduledTaskState::Running,
+            "disabled" | "1" => ScheduledTaskState::Disabled,
+            "queued" | "2" => ScheduledTaskState::Queued,
+            _ => ScheduledTaskState::Unknown,
+        };
+        let enabled = !matches!(state, ScheduledTaskState::Disabled);
+        let is_microsoft = path.to_ascii_lowercase().starts_with(r"\microsoft\");
+        let protected = crate::platform::is_protected_scheduled_task(&path, &name);
+
+        entries.push(ScheduledTaskEntry {
+            id: format!("{path}{name}"),
+            name,
+            path,
+            state,
+            enabled,
+            author: item.get("author").and_then(|v| v.as_str()).map(String::from),
+            description: item.get("description").and_then(|v| v.as_str()).map(String::from),
+            actions: item.get("actions").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            last_run_time: item.get("lastRunTime").and_then(|v| v.as_str()).map(String::from),
+            next_run_time: item.get("nextRunTime").and_then(|v| v.as_str()).map(String::from),
+            last_task_result: item.get("lastTaskResult").and_then(|v| v.as_i64()),
+            is_microsoft,
+            protected,
+        });
+    }
+
+    entries.sort_by(|a, b| {
+        a.is_microsoft
+            .cmp(&b.is_microsoft)
+            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+    });
+
+    let ready_count = entries.iter().filter(|e| matches!(e.state, ScheduledTaskState::Ready)).count();
+    let running_count = entries.iter().filter(|e| matches!(e.state, ScheduledTaskState::Running)).count();
+    let disabled_count = entries.iter().filter(|e| matches!(e.state, ScheduledTaskState::Disabled)).count();
+
+    Ok(ScheduledTasksSnapshot {
+        supported: true,
+        is_elevated: is_elevated(),
+        total_count: entries.len(),
+        ready_count,
+        running_count,
+        disabled_count,
+        entries,
+        note: None,
+    })
+}
+
+pub fn set_scheduled_task_enabled(
+    task_path: &str,
+    task_name: &str,
+    enabled: bool,
+) -> Result<crate::models::ScheduledTaskActionResult, AppError> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    if !enabled && crate::platform::is_protected_scheduled_task(task_path, task_name) {
+        return Err(AppError::PermissionDenied {
+            message: format!("'{task_name}' is a protected Windows core scheduled task."),
+            hint: "Disabling core Defender, Windows Update, servicing, or system restore tasks is blocked to keep Windows stable.".to_string(),
+        });
+    }
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let ps_script = if enabled {
+        "Enable-ScheduledTask -TaskPath $env:BTM_TASK_PATH -TaskName $env:BTM_TASK_NAME -ErrorAction Stop | Out-Null"
+    } else {
+        "Disable-ScheduledTask -TaskPath $env:BTM_TASK_PATH -TaskName $env:BTM_TASK_NAME -ErrorAction Stop | Out-Null"
+    };
+
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_script])
+        .env("BTM_TASK_PATH", task_path)
+        .env("BTM_TASK_NAME", task_name)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|err| AppError::OsError {
+            message: format!("Failed to update scheduled task '{task_name}': {err}"),
+            code: err.raw_os_error(),
+        })?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let lc = stderr.to_ascii_lowercase();
+        if lc.contains("access is denied") || lc.contains("access denied") || lc.contains("permission") {
+            return Err(AppError::PermissionDenied {
+                message: format!("Windows denied permission to modify scheduled task '{task_name}'."),
+                hint: "Restart Better Task Manager as Administrator to modify elevated or system scheduled tasks.".to_string(),
+            });
+        }
+        return Err(AppError::OsError {
+            message: if stderr.is_empty() {
+                format!("Failed to update scheduled task '{task_name}'.")
+            } else {
+                stderr
+            },
+            code: output.status.code(),
+        });
+    }
+
+    Ok(crate::models::ScheduledTaskActionResult {
+        path: task_path.to_string(),
+        name: task_name.to_string(),
+        action: if enabled { "enable" } else { "disable" }.to_string(),
+        message: format!(
+            "Scheduled task '{task_name}' {}.",
+            if enabled { "enabled" } else { "disabled" }
+        ),
+    })
+}
+
+pub fn run_scheduled_task_now(
+    task_path: &str,
+    task_name: &str,
+) -> Result<crate::models::ScheduledTaskActionResult, AppError> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let ps_script =
+        "Start-ScheduledTask -TaskPath $env:BTM_TASK_PATH -TaskName $env:BTM_TASK_NAME -ErrorAction Stop";
+
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps_script])
+        .env("BTM_TASK_PATH", task_path)
+        .env("BTM_TASK_NAME", task_name)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|err| AppError::OsError {
+            message: format!("Failed to start scheduled task '{task_name}': {err}"),
+            code: err.raw_os_error(),
+        })?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let lc = stderr.to_ascii_lowercase();
+        if lc.contains("access is denied") || lc.contains("access denied") || lc.contains("permission") {
+            return Err(AppError::PermissionDenied {
+                message: format!("Windows denied permission to run scheduled task '{task_name}'."),
+                hint: "Restart Better Task Manager as Administrator to trigger elevated scheduled tasks.".to_string(),
+            });
+        }
+        return Err(AppError::OsError {
+            message: if stderr.is_empty() {
+                format!("Failed to start scheduled task '{task_name}'.")
+            } else {
+                stderr
+            },
+            code: output.status.code(),
+        });
+    }
+
+    Ok(crate::models::ScheduledTaskActionResult {
+        path: task_path.to_string(),
+        name: task_name.to_string(),
+        action: "run".to_string(),
+        message: format!("Started scheduled task '{task_name}'."),
+    })
 }

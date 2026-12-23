@@ -113,6 +113,18 @@ pub struct GpuInfo {
     pub usage_percent: Option<f32>,
     pub used_memory_bytes: Option<u64>,
     pub total_memory_bytes: Option<u64>,
+    #[serde(default)]
+    pub temperature_c: Option<f32>,
+    #[serde(default)]
+    pub fan_speed_percent: Option<u32>,
+    #[serde(default)]
+    pub core_clock_mhz: Option<u32>,
+    #[serde(default)]
+    pub memory_clock_mhz: Option<u32>,
+    #[serde(default)]
+    pub power_draw_watts: Option<f32>,
+    #[serde(default)]
+    pub power_limit_watts: Option<f32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -231,6 +231,66 @@ mod tests {
         assert!(!is_protected_windows_service("Spooler"));
         assert!(!is_protected_windows_service("SysMain"));
     }
+
+    #[test]
+    fn infers_publishers_with_word_boundaries() {
+        assert_eq!(
+            infer_publisher(
+                Some(r"C:\ProgramData\SquirrelMachineInstalls\Discord.exe"),
+                "Discord"
+            ),
+            Some("Discord Inc.".to_string())
+        );
+        assert_eq!(
+            infer_publisher(
+                Some(r"C:\Users\Tom\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\Discord.lnk"),
+                "Discord"
+            ),
+            Some("Discord Inc.".to_string())
+        );
+        assert_eq!(
+            infer_publisher(
+                Some(r"C:\Program Files\AMD\CNext\CNext\RadeonSoftware.exe"),
+                "RadeonSoftware"
+            ),
+            Some("AMD".to_string())
+        );
+        assert_eq!(
+            infer_publisher(Some(r"C:\Windows\System32\notepad.exe"), "BTM_QA_Dummy"),
+            Some("Microsoft Corporation".to_string())
+        );
+        assert_eq!(
+            infer_publisher(Some(r"C:\Tools\knowledge.exe"), "Knowledge"),
+            None
+        );
+    }
+
+    #[test]
+    fn roundtrips_windows_guids() {
+        let raw = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c";
+        let parts = parse_windows_guid_parts(raw).expect("parse guid");
+        assert_eq!(format_windows_guid_parts(parts.0, parts.1, parts.2, parts.3), raw);
+        let braced = format!("{{{}}}", raw.to_ascii_uppercase());
+        assert_eq!(parse_windows_guid_parts(&braced), Some(parts));
+        assert_eq!(parse_windows_guid_parts("not-a-guid"), None);
+    }
+
+    #[test]
+    fn guards_protected_scheduled_tasks() {
+        assert!(is_protected_scheduled_task(
+            r"\Microsoft\Windows\Windows Defender\",
+            "Windows Defender Scheduled Scan"
+        ));
+        assert!(is_protected_scheduled_task(
+            r"\Microsoft\Windows\WindowsUpdate\",
+            "Scheduled Start"
+        ));
+        assert!(!is_protected_scheduled_task(r"\", "OneDrive Reporting Task"));
+        assert!(!is_protected_scheduled_task(
+            r"\Microsoft\Windows\Customer Experience Improvement Program\",
+            "Consolidator"
+        ));
+    }
 }
 
 /// Decodes a Windows `MIB_*ROW_OWNER_PID` port value stored in network byte order
@@ -469,31 +529,67 @@ pub fn estimate_startup_impact(
     StartupImpact::Low
 }
 
-/// Best-effort publisher hint derived from executable path segments or well-known entry names.
+/// Returns `true` when `needle` matches inside `hay` bounded by non-alphanumeric ASCII characters.
+pub fn contains_word(hay: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let hb = hay.as_bytes();
+    let nb = needle.as_bytes();
+    if nb.len() > hb.len() {
+        return false;
+    }
+    let mut start = 0;
+    while let Some(rel) = hay[start..].find(needle) {
+        let idx = start + rel;
+        let end = idx + nb.len();
+        let left_ok = idx == 0 || !hb[idx - 1].is_ascii_alphanumeric();
+        let right_ok = end == hb.len() || !hb[end].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
+}
+
+fn file_stem_lower(raw_path: &str) -> String {
+    let base = raw_path
+        .rsplit(|c| c == '\\' || c == '/')
+        .next()
+        .unwrap_or(raw_path);
+    base.rsplit_once('.')
+        .map(|(stem, _)| stem)
+        .unwrap_or(base)
+        .to_ascii_lowercase()
+}
+
+/// Best-effort publisher hint derived from entry name, executable filename stem, and path segments
+/// using ASCII word-boundary matching so substrings like `ProgramData` never match `AMD`.
 pub fn infer_publisher(exe_path: Option<&str>, name: &str) -> Option<String> {
-    let hay = format!("{} {}", exe_path.unwrap_or(""), name).to_ascii_lowercase();
-    let known: &[(&str, &str)] = &[
-        ("microsoft", "Microsoft Corporation"),
-        ("onedrive", "Microsoft Corporation"),
-        ("windows", "Microsoft Corporation"),
-        ("edge", "Microsoft Corporation"),
-        ("teams", "Microsoft Corporation"),
-        ("google", "Google LLC"),
-        ("chrome", "Google LLC"),
-        ("nvidia", "NVIDIA Corporation"),
-        ("amd", "AMD"),
-        ("realtek", "Realtek Semiconductor"),
-        ("intel", "Intel Corporation"),
+    let third_party: &[(&str, &str)] = &[
         ("discord", "Discord Inc."),
         ("steam", "Valve Corporation"),
         ("valve", "Valve Corporation"),
+        ("epicgames", "Epic Games"),
         ("epic games", "Epic Games"),
+        ("blizzard", "Blizzard Entertainment"),
+        ("battle.net", "Blizzard Entertainment"),
         ("spotify", "Spotify AB"),
         ("slack", "Salesforce / Slack"),
         ("dropbox", "Dropbox Inc."),
         ("adobe", "Adobe Inc."),
         ("mozilla", "Mozilla Foundation"),
         ("firefox", "Mozilla Foundation"),
+        ("google", "Google LLC"),
+        ("googledrive", "Google LLC"),
+        ("chrome", "Google LLC"),
+        ("nvidia", "NVIDIA Corporation"),
+        ("geforce", "NVIDIA Corporation"),
+        ("amd", "AMD"),
+        ("radeon", "AMD"),
+        ("realtek", "Realtek Semiconductor"),
+        ("intel", "Intel Corporation"),
         ("tailscale", "Tailscale Inc."),
         ("docker", "Docker Inc."),
         ("logitech", "Logitech"),
@@ -503,12 +599,112 @@ pub fn infer_publisher(exe_path: Option<&str>, name: &str) -> Option<String> {
         ("icue", "Corsair"),
         ("riot", "Riot Games"),
         ("obs", "OBS Project"),
+        ("obs64", "OBS Project"),
+        ("obs32", "OBS Project"),
         ("apple", "Apple Inc."),
     ];
-    for (needle, publisher) in known {
-        if hay.contains(needle) {
+    let microsoft: &[(&str, &str)] = &[
+        ("microsoft", "Microsoft Corporation"),
+        ("onedrive", "Microsoft Corporation"),
+        ("msedge", "Microsoft Corporation"),
+        ("edge", "Microsoft Corporation"),
+        ("teams", "Microsoft Corporation"),
+        ("notepad", "Microsoft Corporation"),
+        ("windows", "Microsoft Corporation"),
+    ];
+
+    let name_lc = name.to_ascii_lowercase();
+    let stem_lc = exe_path.map(file_stem_lower).unwrap_or_default();
+    let primary = format!("{name_lc} {stem_lc}");
+
+    for (needle, publisher) in third_party.iter().chain(microsoft.iter()) {
+        if contains_word(&primary, needle) {
             return Some((*publisher).to_string());
         }
     }
+
+    if let Some(raw_path) = exe_path {
+        let mut path_lc = raw_path.to_ascii_lowercase();
+        if let Some(pos) = path_lc.find(r"\start menu\programs\startup\") {
+            path_lc = path_lc[pos + r"\start menu\programs\startup\".len()..].to_string();
+        }
+        // Check third-party vendors before microsoft/windows to avoid generic OS folder shadows.
+        for (needle, publisher) in third_party {
+            if contains_word(&path_lc, needle) {
+                return Some((*publisher).to_string());
+            }
+        }
+        for (needle, publisher) in microsoft {
+            if contains_word(&path_lc, needle) {
+                return Some((*publisher).to_string());
+            }
+        }
+    }
+
     None
+}
+
+/// Parses a Windows GUID string like `8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c` (with or without braces).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn parse_windows_guid_parts(raw: &str) -> Option<(u32, u16, u16, [u8; 8])> {
+    let clean = raw.trim().trim_start_matches('{').trim_end_matches('}');
+    let mut parts = clean.split('-');
+    let p1 = parts.next()?;
+    let p2 = parts.next()?;
+    let p3 = parts.next()?;
+    let p4 = parts.next()?;
+    let p5 = parts.next()?;
+    if parts.next().is_some()
+        || p1.len() != 8
+        || p2.len() != 4
+        || p3.len() != 4
+        || p4.len() != 4
+        || p5.len() != 12
+    {
+        return None;
+    }
+    let d1 = u32::from_str_radix(p1, 16).ok()?;
+    let d2 = u16::from_str_radix(p2, 16).ok()?;
+    let d3 = u16::from_str_radix(p3, 16).ok()?;
+    let mut d4 = [0u8; 8];
+    d4[0] = u8::from_str_radix(&p4[0..2], 16).ok()?;
+    d4[1] = u8::from_str_radix(&p4[2..4], 16).ok()?;
+    for i in 0..6 {
+        d4[2 + i] = u8::from_str_radix(&p5[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some((d1, d2, d3, d4))
+}
+
+/// Formats Windows GUID components into canonical lowercase hyphenated form.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn format_windows_guid_parts(d1: u32, d2: u16, d3: u16, d4: [u8; 8]) -> String {
+    format!(
+        "{d1:08x}-{d2:04x}-{d3:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        d4[0], d4[1], d4[2], d4[3], d4[4], d4[5], d4[6], d4[7]
+    )
+}
+
+/// Identifies critical Windows Scheduled Tasks that should be protected from disabling in the UI.
+pub fn is_protected_scheduled_task(task_path: &str, task_name: &str) -> bool {
+    let full = format!("{}{}", task_path.trim(), task_name.trim())
+        .replace('/', "\\")
+        .to_ascii_lowercase();
+    if !full.starts_with(r"\microsoft\windows\") {
+        return false;
+    }
+    const PROTECTED_MARKERS: &[&str] = &[
+        r"\microsoft\windows\windows defender\",
+        r"\microsoft\windows\windowsupdate\",
+        r"\microsoft\windows\servicing\",
+        r"\microsoft\windows\taskscheduler\",
+        r"\microsoft\windows\systemrestore\",
+        r"\microsoft\windows\time synchronization\",
+        r"\microsoft\windows\registry\",
+        r"\microsoft\windows\memorydiagnostic\",
+        r"\microsoft\windows\chkdsk\",
+        r"\microsoft\windows\power efficiency diagnostics\",
+        r"\microsoft\windows\wininit\",
+        r"\microsoft\windows\plug and play\",
+    ];
+    PROTECTED_MARKERS.iter().any(|m| full.starts_with(m))
 }

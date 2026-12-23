@@ -11,9 +11,13 @@ import {
   Check,
   Cpu,
   FolderOpen,
+  GitFork,
   Layers,
   List,
+  Pause,
+  Play,
   Search,
+  Shield,
   ShieldAlert,
   Skull,
   Square,
@@ -47,7 +51,9 @@ import {
   getProcessDetails,
   setProcessAffinity,
   setProcessPriority,
+  setProcessSuspended,
   terminateProcess,
+  terminateProcessTree,
 } from "../lib/tauri";
 import { ProcessActionModal } from "./ProcessActionModal";
 import { CoreAffinityPicker } from "./CoreAffinityPicker";
@@ -82,6 +88,7 @@ interface ProcessTablePageProps {
   visibleColumns: ProcessColumnVisibility;
   selectedPid: number | null;
   onSelectPid: (pid: number | null) => void;
+  onRestartAsAdmin?: () => void;
   onNotify: (kind: "success" | "error", title: string, detail?: string) => void;
   onRefreshNow: () => void;
 }
@@ -162,6 +169,7 @@ export function ProcessTablePage({
   visibleColumns,
   selectedPid,
   onSelectPid,
+  onRestartAsAdmin,
   onNotify,
   onRefreshNow,
 }: ProcessTablePageProps) {
@@ -189,6 +197,7 @@ export function ProcessTablePage({
   const [modalTarget, setModalTarget] = useState<{
     process: ProcessSummary;
     force: boolean;
+    tree?: boolean;
     childCount: number;
   } | null>(null);
 
@@ -501,6 +510,39 @@ export function ProcessTablePage({
     [onNotify, onRefreshNow, onSelectPid, selectedPid]
   );
 
+  const executeTerminateTree = useCallback(
+    async (proc: ProcessSummary, force: boolean) => {
+      setActionBusy(true);
+      setActionError(null);
+      try {
+        const res = await terminateProcessTree(proc.pid, force);
+        onNotify(
+          res.failed.length > 0 && res.terminatedPids.length === 0
+            ? "error"
+            : "success",
+          `${proc.name} (PID ${proc.pid}) Tree`,
+          res.message
+        );
+        if (selectedPid !== null && res.terminatedPids.includes(selectedPid)) {
+          onSelectPid(null);
+        }
+        onRefreshNow();
+      } catch (err) {
+        const parsed = parseAppError(err);
+        setActionError(parsed);
+        onNotify(
+          "error",
+          `Failed to terminate tree for ${proc.name}`,
+          parsed.message
+        );
+      } finally {
+        setActionBusy(false);
+        setModalTarget(null);
+      }
+    },
+    [onNotify, onRefreshNow, onSelectPid, selectedPid]
+  );
+
   const requestTerminate = useCallback(
     (proc: ProcessSummary, force: boolean) => {
       if (!confirmBeforeKill) {
@@ -510,10 +552,54 @@ export function ProcessTablePage({
       setModalTarget({
         process: proc,
         force,
+        tree: false,
         childCount: directChildrenCount.get(proc.pid) ?? 0,
       });
     },
     [confirmBeforeKill, directChildrenCount, executeTerminate]
+  );
+
+  const requestTerminateTree = useCallback(
+    (proc: ProcessSummary, force: boolean) => {
+      if (!confirmBeforeKill) {
+        void executeTerminateTree(proc, force);
+        return;
+      }
+      setModalTarget({
+        process: proc,
+        force,
+        tree: true,
+        childCount: directChildrenCount.get(proc.pid) ?? 0,
+      });
+    },
+    [confirmBeforeKill, directChildrenCount, executeTerminateTree]
+  );
+
+  const handleSetSuspended = useCallback(
+    async (proc: ProcessSummary, suspended: boolean) => {
+      setActionBusy(true);
+      setActionError(null);
+      try {
+        const res = await setProcessSuspended(proc.pid, suspended);
+        onNotify(
+          "success",
+          suspended ? "Process Suspended" : "Process Resumed",
+          res.message
+        );
+        onRefreshNow();
+      } catch (err) {
+        const parsed = parseAppError(err);
+        setActionError(parsed);
+        onNotify(
+          "error",
+          `Cannot ${suspended ? "suspend" : "resume"} ${proc.name}`,
+          parsed.message
+        );
+      } finally {
+        setActionBusy(false);
+      }
+    },
+    [onNotify, onRefreshNow]
   );
 
   const handleApplyPriority = async () => {
@@ -1163,6 +1249,21 @@ export function ProcessTablePage({
                     {actionError.hint}
                   </p>
                 )}
+                {actionError.isPermissionDenied &&
+                  hostInfo &&
+                  !hostInfo.isElevated &&
+                  onRestartAsAdmin && (
+                    <div className="pl-6 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={onRestartAsAdmin}
+                        className="h-7 px-2.5 rounded text-[11px] font-semibold inline-flex items-center gap-1.5 bg-amber-500/15 border border-amber-500/40 text-amber-500 hover:bg-amber-500/25 cursor-pointer"
+                      >
+                        <Shield className="w-3.5 h-3.5" />
+                        <span>Restart as Administrator</span>
+                      </button>
+                    </div>
+                  )}
               </div>
             )}
 
@@ -1273,25 +1374,81 @@ export function ProcessTablePage({
                   )}
                 </div>
 
-                <div className="pt-2 border-t border-[var(--border-subtle)] flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={actionBusy}
-                    onClick={() => requestTerminate(inspectSummary, false)}
-                    className="flex-1 h-8 px-3 rounded text-xs font-medium inline-flex items-center justify-center gap-1.5 border border-amber-500/40 bg-amber-500/12 text-amber-500 hover:bg-amber-500/20 disabled:opacity-50 cursor-pointer"
-                  >
-                    <Square className="w-3.5 h-3.5" />
-                    <span>End Task</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={actionBusy}
-                    onClick={() => requestTerminate(inspectSummary, true)}
-                    className="flex-1 h-8 px-3 rounded text-xs font-medium inline-flex items-center justify-center gap-1.5 border border-rose-500/40 bg-rose-500/12 text-rose-500 hover:bg-rose-500/20 disabled:opacity-50 cursor-pointer"
-                  >
-                    <Skull className="w-3.5 h-3.5" />
-                    <span>Force Kill</span>
-                  </button>
+                <div className="pt-2 border-t border-[var(--border-subtle)] flex flex-col gap-2">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={() => requestTerminate(inspectSummary, false)}
+                      className="flex-1 h-8 px-3 rounded text-xs font-medium inline-flex items-center justify-center gap-1.5 border border-amber-500/40 bg-amber-500/12 text-amber-500 hover:bg-amber-500/20 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Square className="w-3.5 h-3.5" />
+                      <span>End Task</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={() => requestTerminate(inspectSummary, true)}
+                      className="flex-1 h-8 px-3 rounded text-xs font-medium inline-flex items-center justify-center gap-1.5 border border-rose-500/40 bg-rose-500/12 text-rose-500 hover:bg-rose-500/20 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Skull className="w-3.5 h-3.5" />
+                      <span>Force Kill</span>
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {(() => {
+                      const isSuspended = inspectSummary.status === "Suspended";
+                      const childCount =
+                        directChildrenCount.get(inspectSummary.pid) ?? 0;
+                      return (
+                        <>
+                          <button
+                            type="button"
+                            disabled={actionBusy}
+                            onClick={() =>
+                              void handleSetSuspended(
+                                inspectSummary,
+                                !isSuspended
+                              )
+                            }
+                            className={`flex-1 h-8 px-3 rounded text-xs font-medium inline-flex items-center justify-center gap-1.5 border disabled:opacity-50 cursor-pointer ${
+                              isSuspended
+                                ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-500 hover:bg-emerald-500/20"
+                                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                            }`}
+                          >
+                            {isSuspended ? (
+                              <>
+                                <Play className="w-3.5 h-3.5" />
+                                <span>Resume</span>
+                              </>
+                            ) : (
+                              <>
+                                <Pause className="w-3.5 h-3.5" />
+                                <span>Suspend</span>
+                              </>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={actionBusy}
+                            onClick={() =>
+                              requestTerminateTree(inspectSummary, true)
+                            }
+                            className="flex-1 h-8 px-3 rounded text-xs font-medium inline-flex items-center justify-center gap-1.5 border border-rose-500/35 bg-rose-500/10 text-rose-500 hover:bg-rose-500/20 disabled:opacity-50 cursor-pointer"
+                          >
+                            <GitFork className="w-3.5 h-3.5" />
+                            <span>
+                              {childCount > 0
+                                ? `Kill Tree (${childCount})`
+                                : "Kill Tree"}
+                            </span>
+                          </button>
+                        </>
+                      );
+                    })()}
+                  </div>
                 </div>
               </div>
             )}
@@ -1470,12 +1627,17 @@ export function ProcessTablePage({
       <ProcessActionModal
         process={modalTarget?.process ?? null}
         force={modalTarget?.force ?? false}
+        isTree={modalTarget?.tree ?? false}
         childCount={modalTarget?.childCount ?? 0}
         busy={actionBusy}
         onCancel={() => setModalTarget(null)}
         onConfirm={() => {
           if (modalTarget) {
-            void executeTerminate(modalTarget.process, modalTarget.force);
+            if (modalTarget.tree) {
+              void executeTerminateTree(modalTarget.process, modalTarget.force);
+            } else {
+              void executeTerminate(modalTarget.process, modalTarget.force);
+            }
           }
         }}
       />

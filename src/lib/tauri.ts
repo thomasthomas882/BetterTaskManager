@@ -13,22 +13,33 @@ import type {
   CleanupExecutionResult,
   CleanupFailureItem,
   CleanupMatchItem,
+  CleanupPreset,
   CleanupRule,
+  DevArtifactsScanResult,
   DiskBreadcrumb,
   DiskScanProgress,
   DiskSubtreeResponse,
   DiskTreeNode,
+  FileLockLookupResult,
+  FocusModeConfig,
+  FocusModeStatus,
   HostInfo,
+  HotkeyStatus,
   PerformanceProfile,
   PortEntry,
   PortsSnapshot,
+  PowerPlansSnapshot,
   ProcessActionResult,
   ProcessDetails,
   ProcessPriority,
   ProcessSummary,
+  ProcessTreeActionResult,
   ProfileEnforcementEntry,
   ProfileRunSummary,
   ProfileWatcherStatus,
+  ScheduledTaskActionResult,
+  ScheduledTaskEntry,
+  ScheduledTasksSnapshot,
   ServiceAction,
   ServiceActionResult,
   ServiceEntry,
@@ -123,6 +134,13 @@ let demoConfig: AppConfig = {
     },
   ],
   alertRules: [],
+  focusMode: {
+    enabled: false,
+    manualActive: false,
+    targetPowerPlanGuid: "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
+    pauseAlertsDuringFocus: true,
+    triggerProcesses: ["eldenring.exe", "cs2.exe"],
+  },
 };
 
 let demoProcesses: DemoProcState[] = [
@@ -713,6 +731,12 @@ function demoSnapshot(): TelemetrySnapshot {
           usagePercent: gpuUsage,
           usedMemoryBytes: 3_420_000_000,
           totalMemoryBytes: 12_884_901_888,
+          temperatureC: Math.round(48 + gpuUsage * 0.32),
+          fanSpeedPercent: Math.round(30 + gpuUsage * 0.4),
+          coreClockMhz: Math.round(2100 + gpuUsage * 8.5),
+          memoryClockMhz: 10501,
+          powerDrawWatts: Number((42 + gpuUsage * 1.9).toFixed(1)),
+          powerLimitWatts: 220.0,
         },
       ],
     },
@@ -920,6 +944,13 @@ export async function resetConfig(): Promise<AppConfig> {
     performanceProfiles: [],
     cleanupRules: [],
     alertRules: [],
+    focusMode: {
+      enabled: false,
+      manualActive: false,
+      targetPowerPlanGuid: null,
+      pauseAlertsDuringFocus: true,
+      triggerProcesses: [],
+    },
   };
   return structuredClone(demoConfig);
 }
@@ -2005,6 +2036,19 @@ function measureDemoRule(
       const top = gpus.reduce((a, b) => (pct(b) > pct(a) ? b : a));
       return { observed: pct(top), target: top.name };
     }
+    case "gpu_temp_c": {
+      const gpus = snap.system.gpus.filter(
+        (g) =>
+          (!f || g.name.toLowerCase().includes(f)) &&
+          g.temperatureC !== null &&
+          g.temperatureC !== undefined
+      );
+      if (gpus.length === 0) return null;
+      const top = gpus.reduce((a, b) =>
+        (b.temperatureC ?? 0) > (a.temperatureC ?? 0) ? b : a
+      );
+      return { observed: top.temperatureC ?? 0, target: top.name };
+    }
     case "disk_volume_percent": {
       const vols = snap.system.disk.volumes.filter(
         (v) =>
@@ -2190,7 +2234,12 @@ export async function testAlertRule(id: string): Promise<AlertEvent> {
   if (!rule) {
     throw { code: "INVALID_INPUT", message: `Alert rule '${id}' not found.` } satisfies StructuredAppError;
   }
-  const unit = rule.metric === "process_memory_mb" ? " MB" : "%";
+  const unit =
+    rule.metric === "process_memory_mb"
+      ? " MB"
+      : rule.metric === "gpu_temp_c"
+        ? "°C"
+        : "%";
   const ev: AlertEvent = {
     id: `demo-test-${Date.now()}`,
     ruleId: rule.id,
@@ -2244,4 +2293,518 @@ export async function setHudAlwaysOnTop(enabled: boolean): Promise<void> {
     return;
   }
   demoConfig.settings.hudAlwaysOnTop = enabled;
+}
+
+// ---------------------------------------------------------------------------
+// v0.5.0: UAC, URL Opener, Process Power Tools, File Locks, Cleanup Presets,
+//         Dev Artifacts, Power Plans / Focus Mode, Hotkeys & Scheduled Tasks
+// ---------------------------------------------------------------------------
+
+export async function restartAsAdmin(): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke<void>("restart_as_admin");
+    return;
+  }
+  throw {
+    code: "UNSUPPORTED_OPERATION",
+    message: "UAC elevation relaunch runs only inside the native Windows desktop app.",
+    hint: "In the Windows build, clicking Restart as Administrator triggers a UAC prompt and relaunches elevated.",
+  } satisfies StructuredAppError;
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke<void>("open_external_url", { url });
+    return;
+  }
+  window.open(url, "_blank", "noopener,noreferrer");
+}
+
+export async function terminateProcessTree(
+  pid: number,
+  force: boolean
+): Promise<ProcessTreeActionResult> {
+  if (isTauriRuntime()) {
+    return invoke<ProcessTreeActionResult>("terminate_process_tree", { pid, force });
+  }
+  const target = demoProcesses.find((p) => p.pid === pid);
+  if (!target) {
+    throw { code: "INVALID_INPUT", message: `Process ${pid} was not found.` } satisfies StructuredAppError;
+  }
+  if (target.protectedReason) {
+    throw {
+      code: "PERMISSION_DENIED",
+      message: target.protectedReason,
+      isPermissionDenied: true,
+    } satisfies StructuredAppError;
+  }
+  const childrenMap = new Map<number, number[]>();
+  for (const p of demoProcesses) {
+    if (p.parentPid !== null) {
+      const list = childrenMap.get(p.parentPid) ?? [];
+      list.push(p.pid);
+      childrenMap.set(p.parentPid, list);
+    }
+  }
+  const killed: number[] = [];
+  const queue = [pid];
+  const visited = new Set<number>([pid]);
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    killed.push(cur);
+    for (const kid of childrenMap.get(cur) ?? []) {
+      if (!visited.has(kid)) {
+        visited.add(kid);
+        queue.push(kid);
+      }
+    }
+  }
+  demoProcesses = demoProcesses.filter((p) => !visited.has(p.pid));
+  return {
+    rootPid: pid,
+    terminatedPids: killed.reverse(),
+    failed: [],
+    message: `Terminated process tree for PID ${pid} (${killed.length} process(es) stopped).`,
+  };
+}
+
+export async function setProcessSuspended(
+  pid: number,
+  suspended: boolean
+): Promise<ProcessActionResult> {
+  if (isTauriRuntime()) {
+    return invoke<ProcessActionResult>("set_process_suspended", { pid, suspended });
+  }
+  const target = demoProcesses.find((p) => p.pid === pid);
+  if (!target) {
+    throw { code: "INVALID_INPUT", message: `Process ${pid} was not found.` } satisfies StructuredAppError;
+  }
+  if (target.protectedReason) {
+    throw {
+      code: "PERMISSION_DENIED",
+      message: target.protectedReason,
+      isPermissionDenied: true,
+    } satisfies StructuredAppError;
+  }
+  target.status = suspended ? "Suspended" : "Running";
+  return {
+    pid,
+    action: suspended ? "suspend" : "resume",
+    message: suspended ? `Suspended ${target.name} (PID ${pid}).` : `Resumed ${target.name} (PID ${pid}).`,
+    newPriority: null,
+  };
+}
+
+export async function findFileLocks(path: string): Promise<FileLockLookupResult> {
+  if (isTauriRuntime()) {
+    return invoke<FileLockLookupResult>("find_file_locks", { path });
+  }
+  const clean = path.trim();
+  if (!clean) {
+    throw { code: "INVALID_INPUT", message: "Path cannot be empty." } satisfies StructuredAppError;
+  }
+  const holder = demoProcesses.find((p) => p.name.toLowerCase().includes("code")) ?? demoProcesses[3];
+  return {
+    path: clean,
+    supported: true,
+    holders: holder
+      ? [
+          {
+            pid: holder.pid,
+            name: holder.name,
+            appType: "Main Window",
+            serviceName: null,
+          },
+        ]
+      : [],
+    note: "Simulated Restart Manager lock lookup (browser preview).",
+  };
+}
+
+export async function getCleanupPresets(): Promise<CleanupPreset[]> {
+  if (isTauriRuntime()) {
+    return invoke<CleanupPreset[]>("get_cleanup_presets");
+  }
+  return [
+    {
+      id: "win_user_temp",
+      name: "User Temp Files",
+      description: "Temporary files and installers inside your Windows user TEMP directory older than 3 days.",
+      category: "System",
+      targetPath: "C:\\Users\\emily\\AppData\\Local\\Temp",
+      exists: true,
+      recursive: true,
+      extensions: ["tmp", "log", "bak", "old"],
+      minAgeDays: 3,
+      minSizeBytes: null,
+      skipLocked: true,
+    },
+    {
+      id: "nvidia_dxcache",
+      name: "NVIDIA DX Shader Cache",
+      description: "Rebuilt automatically by the NVIDIA driver when games launch.",
+      category: "GPU Cache",
+      targetPath: "C:\\Users\\emily\\AppData\\Local\\NVIDIA\\DXCache",
+      exists: true,
+      recursive: true,
+      extensions: [],
+      minAgeDays: 7,
+      minSizeBytes: null,
+      skipLocked: true,
+    },
+    {
+      id: "chrome_cache",
+      name: "Google Chrome Cache",
+      description: "Default profile HTTP cache (does not remove bookmarks, history, or logins).",
+      category: "Browser",
+      targetPath: "C:\\Users\\emily\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Cache\\Cache_Data",
+      exists: true,
+      recursive: true,
+      extensions: [],
+      minAgeDays: 7,
+      minSizeBytes: null,
+      skipLocked: true,
+    },
+    {
+      id: "win_crash_dumps",
+      name: "Windows Crash Dumps",
+      description: "Application crash dump (.dmp) files saved under LocalAppData.",
+      category: "System",
+      targetPath: "C:\\Users\\emily\\AppData\\Local\\CrashDumps",
+      exists: true,
+      recursive: true,
+      extensions: ["dmp", "hdmp", "mdmp"],
+      minAgeDays: 0,
+      minSizeBytes: null,
+      skipLocked: true,
+    },
+  ];
+}
+
+export async function scanDevArtifacts(rootPath: string): Promise<DevArtifactsScanResult> {
+  if (isTauriRuntime()) {
+    return invoke<DevArtifactsScanResult>("scan_dev_artifacts", { rootPath });
+  }
+  const base = rootPath.trim() || "C:\\Users\\emily\\Projects";
+  const nowSec = Math.floor(Date.now() / 1000);
+  const entries = [
+    {
+      path: `${base}\\BetterTaskManager\\src-tauri\\target`,
+      kind: "target",
+      projectName: "src-tauri",
+      sizeBytes: 3_840_000_000,
+      fileCount: 14_280,
+      modifiedEpochSecs: nowSec - 7_200,
+    },
+    {
+      path: `${base}\\web-dashboard\\node_modules`,
+      kind: "node_modules",
+      projectName: "web-dashboard",
+      sizeBytes: 642_000_000,
+      fileCount: 38_920,
+      modifiedEpochSecs: nowSec - 86_400 * 5,
+    },
+    {
+      path: `${base}\\portfolio-site\\.next`,
+      kind: ".next",
+      projectName: "portfolio-site",
+      sizeBytes: 218_500_000,
+      fileCount: 1_940,
+      modifiedEpochSecs: nowSec - 86_400 * 12,
+    },
+    {
+      path: `${base}\\ml-scripts\\__pycache__`,
+      kind: "__pycache__",
+      projectName: "ml-scripts",
+      sizeBytes: 42_100_000,
+      fileCount: 185,
+      modifiedEpochSecs: nowSec - 86_400 * 21,
+    },
+  ];
+  return {
+    rootPath: base,
+    scannedDirs: 184,
+    totalBytes: entries.reduce((sum, e) => sum + e.sizeBytes, 0),
+    entries,
+  };
+}
+
+let demoActivePlanGuid = "381b4222-f694-41f0-9685-ff5bb260df2e";
+let demoPrevPlanGuid: string | null = null;
+let demoPrevPlanName: string | null = null;
+
+const DEMO_POWER_PLANS = [
+  { guid: "381b4222-f694-41f0-9685-ff5bb260df2e", name: "Balanced" },
+  { guid: "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c", name: "High Performance" },
+  { guid: "a1841308-3541-4fab-bc81-f71556f20b4a", name: "Power Saver" },
+  { guid: "e9a42b02-d5df-448d-aa00-03f14749eb61", name: "Ultimate Performance" },
+];
+
+export async function getPowerStatus(): Promise<PowerPlansSnapshot> {
+  if (isTauriRuntime()) {
+    return invoke<PowerPlansSnapshot>("get_power_status");
+  }
+  const active = demoConfig.focusMode.manualActive;
+  return {
+    supported: true,
+    activeGuid: demoActivePlanGuid,
+    plans: DEMO_POWER_PLANS.map((p) => ({
+      ...p,
+      active: p.guid === demoActivePlanGuid,
+    })),
+    focusMode: {
+      active,
+      manualActive: demoConfig.focusMode.manualActive,
+      matchedProcess: null,
+      activePowerPlanGuid: demoActivePlanGuid,
+      previousPowerPlanGuid: demoPrevPlanGuid,
+      previousPowerPlanName: demoPrevPlanName,
+      suppressingAlertNotifications: active && demoConfig.focusMode.pauseAlertsDuringFocus,
+    },
+    note: null,
+  };
+}
+
+export async function setPowerPlan(guid: string): Promise<string> {
+  if (isTauriRuntime()) {
+    return invoke<string>("set_power_plan", { guid });
+  }
+  const found = DEMO_POWER_PLANS.find((p) => p.guid === guid);
+  if (!found) {
+    throw { code: "INVALID_INPUT", message: `Power plan '${guid}' not found.` } satisfies StructuredAppError;
+  }
+  demoActivePlanGuid = found.guid;
+  return `Switched power plan to ${found.name}.`;
+}
+
+export async function saveFocusModeConfig(focus: FocusModeConfig): Promise<FocusModeConfig> {
+  if (isTauriRuntime()) {
+    return invoke<FocusModeConfig>("save_focus_mode_config", { focus });
+  }
+  demoConfig.focusMode = structuredClone(focus);
+  return structuredClone(demoConfig.focusMode);
+}
+
+export async function setFocusModeManual(active: boolean): Promise<FocusModeStatus> {
+  if (isTauriRuntime()) {
+    return invoke<FocusModeStatus>("set_focus_mode_manual", { active });
+  }
+  const wasActive = demoConfig.focusMode.manualActive;
+  demoConfig.focusMode.manualActive = active;
+  if (!wasActive && active && demoConfig.focusMode.targetPowerPlanGuid) {
+    if (demoConfig.focusMode.targetPowerPlanGuid !== demoActivePlanGuid) {
+      const cur = DEMO_POWER_PLANS.find((p) => p.guid === demoActivePlanGuid);
+      demoPrevPlanGuid = demoActivePlanGuid;
+      demoPrevPlanName = cur?.name ?? "Balanced";
+      demoActivePlanGuid = demoConfig.focusMode.targetPowerPlanGuid;
+    }
+  } else if (wasActive && !active && demoPrevPlanGuid) {
+    demoActivePlanGuid = demoPrevPlanGuid;
+    demoPrevPlanGuid = null;
+    demoPrevPlanName = null;
+  }
+  return {
+    active,
+    manualActive: active,
+    matchedProcess: null,
+    activePowerPlanGuid: demoActivePlanGuid,
+    previousPowerPlanGuid: demoPrevPlanGuid,
+    previousPowerPlanName: demoPrevPlanName,
+    suppressingAlertNotifications: active && demoConfig.focusMode.pauseAlertsDuringFocus,
+  };
+}
+
+export async function getHotkeyStatus(): Promise<HotkeyStatus> {
+  if (isTauriRuntime()) {
+    return invoke<HotkeyStatus>("get_hotkey_status");
+  }
+  const en = demoConfig.settings.globalHotkeysEnabled;
+  return {
+    supported: true,
+    enabled: en,
+    showMain: demoConfig.settings.hotkeyShowMain,
+    toggleHud: demoConfig.settings.hotkeyToggleHud,
+    showMainActive: en,
+    toggleHudActive: en,
+    showMainError: null,
+    toggleHudError: null,
+  };
+}
+
+let demoScheduledTasks: ScheduledTaskEntry[] = [
+  {
+    id: "\\GoogleUpdateTaskMachineCore",
+    name: "GoogleUpdateTaskMachineCore",
+    path: "\\",
+    state: "ready",
+    enabled: true,
+    author: "Google LLC",
+    description: "Keeps Google Chrome and related components up to date.",
+    actions: '"C:\\Program Files (x86)\\Google\\Update\\GoogleUpdate.exe" /c',
+    lastRunTime: new Date(Date.now() - 3_600_000).toISOString(),
+    nextRunTime: new Date(Date.now() + 3_600_000 * 5).toISOString(),
+    lastTaskResult: 0,
+    isMicrosoft: false,
+    protected: false,
+  },
+  {
+    id: "\\DiscordAutoUpdate",
+    name: "DiscordAutoUpdate",
+    path: "\\",
+    state: "ready",
+    enabled: true,
+    author: "Discord Inc.",
+    description: "Checks for Discord client updates at logon.",
+    actions: '"C:\\ProgramData\\SquirrelMachineInstalls\\Discord.exe" --checkInstall',
+    lastRunTime: new Date(Date.now() - 86_400_000).toISOString(),
+    nextRunTime: new Date(Date.now() + 86_400_000).toISOString(),
+    lastTaskResult: 0,
+    isMicrosoft: false,
+    protected: false,
+  },
+  {
+    id: "\\AdobeGCInvoker",
+    name: "AdobeGCInvoker-1.0",
+    path: "\\",
+    state: "disabled",
+    enabled: false,
+    author: "Adobe Inc.",
+    description: "Runs Adobe Creative Cloud background integrity checks.",
+    actions: '"C:\\Program Files (x86)\\Common Files\\Adobe\\AdobeGCClient\\AGCInvokerUtility.exe"',
+    lastRunTime: new Date(Date.now() - 86_400_000 * 7).toISOString(),
+    nextRunTime: null,
+    lastTaskResult: 0,
+    isMicrosoft: false,
+    protected: false,
+  },
+  {
+    id: "\\NVIDIA GeForce Experience SelfUpdate",
+    name: "NvTmRepOnLogon",
+    path: "\\",
+    state: "running",
+    enabled: true,
+    author: "NVIDIA Corporation",
+    description: "Reports NVIDIA driver telemetry and checks for updates.",
+    actions: '"C:\\Program Files\\NVIDIA Corporation\\NvBackend\\NvTmRep.exe"',
+    lastRunTime: new Date(Date.now() - 600_000).toISOString(),
+    nextRunTime: new Date(Date.now() + 86_400_000).toISOString(),
+    lastTaskResult: 267009,
+    isMicrosoft: false,
+    protected: false,
+  },
+  {
+    id: "\\Microsoft\\Windows\\Windows Defender\\Windows Defender Scheduled Scan",
+    name: "Windows Defender Scheduled Scan",
+    path: "\\Microsoft\\Windows\\Windows Defender\\",
+    state: "ready",
+    enabled: true,
+    author: "Microsoft Corporation",
+    description: "Periodic antivirus scan managed by Windows Security.",
+    actions: '"C:\\ProgramData\\Microsoft\\Windows Defender\\Platform\\MpCmdRun.exe" Scan -ScheduleJob',
+    lastRunTime: new Date(Date.now() - 86_400_000).toISOString(),
+    nextRunTime: new Date(Date.now() + 86_400_000).toISOString(),
+    lastTaskResult: 0,
+    isMicrosoft: true,
+    protected: true,
+  },
+  {
+    id: "\\Microsoft\\Windows\\WindowsUpdate\\Scheduled Start",
+    name: "Scheduled Start",
+    path: "\\Microsoft\\Windows\\WindowsUpdate\\",
+    state: "ready",
+    enabled: true,
+    author: "Microsoft Corporation",
+    description: "Core Windows Update maintenance trigger.",
+    actions: "C:\\Windows\\system32\\sc.exe start wuauserv",
+    lastRunTime: new Date(Date.now() - 7_200_000).toISOString(),
+    nextRunTime: new Date(Date.now() + 14_400_000).toISOString(),
+    lastTaskResult: 0,
+    isMicrosoft: true,
+    protected: true,
+  },
+  {
+    id: "\\Microsoft\\Windows\\Customer Experience Improvement Program\\Consolidator",
+    name: "Consolidator",
+    path: "\\Microsoft\\Windows\\Customer Experience Improvement Program\\",
+    state: "ready",
+    enabled: true,
+    author: "Microsoft Corporation",
+    description: "Collects and uploads Windows Customer Experience usage data.",
+    actions: "C:\\Windows\\System32\\wsqmcons.exe",
+    lastRunTime: new Date(Date.now() - 18_000_000).toISOString(),
+    nextRunTime: new Date(Date.now() + 21_600_000).toISOString(),
+    lastTaskResult: 0,
+    isMicrosoft: true,
+    protected: false,
+  },
+];
+
+export async function getScheduledTasks(): Promise<ScheduledTasksSnapshot> {
+  if (isTauriRuntime()) {
+    return invoke<ScheduledTasksSnapshot>("get_scheduled_tasks");
+  }
+  const readyCount = demoScheduledTasks.filter((t) => t.state === "ready").length;
+  const runningCount = demoScheduledTasks.filter((t) => t.state === "running").length;
+  const disabledCount = demoScheduledTasks.filter((t) => t.state === "disabled").length;
+  return {
+    supported: true,
+    isElevated: false,
+    totalCount: demoScheduledTasks.length,
+    readyCount,
+    runningCount,
+    disabledCount,
+    entries: structuredClone(demoScheduledTasks),
+    note: null,
+  };
+}
+
+export async function setScheduledTaskEnabled(
+  path: string,
+  name: string,
+  enabled: boolean
+): Promise<ScheduledTaskActionResult> {
+  if (isTauriRuntime()) {
+    return invoke<ScheduledTaskActionResult>("set_scheduled_task_enabled", { path, name, enabled });
+  }
+  const task = demoScheduledTasks.find((t) => t.path === path && t.name === name);
+  if (!task) {
+    throw { code: "INVALID_INPUT", message: `Scheduled task '${name}' not found.` } satisfies StructuredAppError;
+  }
+  if (!enabled && task.protected) {
+    throw {
+      code: "PERMISSION_DENIED",
+      message: `'${name}' is a protected Windows core scheduled task.`,
+      hint: "Disabling core Defender or Windows Update tasks is blocked to keep Windows stable.",
+      isPermissionDenied: true,
+    } satisfies StructuredAppError;
+  }
+  task.enabled = enabled;
+  task.state = enabled ? "ready" : "disabled";
+  return {
+    path,
+    name,
+    action: enabled ? "enable" : "disable",
+    message: `Scheduled task '${name}' ${enabled ? "enabled" : "disabled"}.`,
+  };
+}
+
+export async function runScheduledTaskNow(
+  path: string,
+  name: string
+): Promise<ScheduledTaskActionResult> {
+  if (isTauriRuntime()) {
+    return invoke<ScheduledTaskActionResult>("run_scheduled_task_now", { path, name });
+  }
+  const task = demoScheduledTasks.find((t) => t.path === path && t.name === name);
+  if (!task) {
+    throw { code: "INVALID_INPUT", message: `Scheduled task '${name}' not found.` } satisfies StructuredAppError;
+  }
+  task.state = "running";
+  task.lastRunTime = new Date().toISOString();
+  return {
+    path,
+    name,
+    action: "run",
+    message: `Started scheduled task '${name}'.`,
+  };
 }

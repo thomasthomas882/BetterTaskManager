@@ -11,6 +11,7 @@ import {
   FolderSearch,
   File as FileIcon,
   HardDrive,
+  Lock,
   Play,
   Plus,
   ShieldAlert,
@@ -23,10 +24,13 @@ import {
 import type {
   CleanupDryRunResult,
   CleanupExecutionResult,
+  CleanupPreset,
   CleanupRule,
+  DevArtifactsScanResult,
   DiskScanProgress,
   DiskSubtreeResponse,
   DiskTreeNode,
+  FileLockLookupResult,
   StructuredAppError,
   VolumeInfo,
 } from "../types/models";
@@ -40,13 +44,17 @@ import {
   cancelDiskScan,
   deleteCleanupRule,
   executeCleanupRule,
+  findFileLocks,
+  getCleanupPresets,
   getDiskScanProgress,
   getDiskSubtree,
   pickDirectory,
   previewCleanupRule,
   revealInFileManager,
   saveCleanupRule,
+  scanDevArtifacts,
   startDiskScan,
+  terminateProcess,
   toggleCleanupRule,
   trashDiskItem,
 } from "../lib/tauri";
@@ -59,6 +67,7 @@ interface DiskAnalyzerPageProps {
   volumes: VolumeInfo[];
   rules: CleanupRule[];
   onRefreshConfig: () => Promise<void>;
+  onInspectProcess?: (pid: number) => void;
   onNotify: (kind: "success" | "error", title: string, detail?: string) => void;
 }
 
@@ -114,6 +123,7 @@ export function DiskAnalyzerPage({
   volumes,
   rules,
   onRefreshConfig,
+  onInspectProcess,
   onNotify,
 }: DiskAnalyzerPageProps) {
   const [subTab, setSubTab] = useState<DiskSubTab>("treemap");
@@ -148,6 +158,32 @@ export function DiskAnalyzerPage({
   const [selectedMatchPaths, setSelectedMatchPaths] = useState<Set<string>>(new Set());
   const [execBusy, setExecBusy] = useState(false);
   const [execResult, setExecResult] = useState<CleanupExecutionResult | null>(null);
+
+  // v0.5.0: One-Click Presets, Dev Artifacts Finder & File Lock Lookup
+  const [presets, setPresets] = useState<CleanupPreset[]>([]);
+  const [presetBusyId, setPresetBusyId] = useState<string | null>(null);
+  const [devRootInput, setDevRootInput] = useState<string>(
+    () => volumes[0]?.mountPoint ?? ""
+  );
+  const [devScanning, setDevScanning] = useState(false);
+  const [devResult, setDevResult] = useState<DevArtifactsScanResult | null>(null);
+  const [devError, setDevError] = useState<string | null>(null);
+  const [selectedDevPaths, setSelectedDevPaths] = useState<Set<string>>(new Set());
+  const [confirmDevTrash, setConfirmDevTrash] = useState(false);
+  const [devTrashBusy, setDevTrashBusy] = useState(false);
+
+  const [lockModalOpen, setLockModalOpen] = useState(false);
+  const [lockPath, setLockPath] = useState("");
+  const [lockBusy, setLockBusy] = useState(false);
+  const [lockResult, setLockResult] = useState<FileLockLookupResult | null>(null);
+  const [lockError, setLockError] = useState<string | null>(null);
+  const [lockKillingPid, setLockKillingPid] = useState<number | null>(null);
+
+  useEffect(() => {
+    void getCleanupPresets()
+      .then(setPresets)
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (!scanInput && volumes.length > 0) {
@@ -438,6 +474,172 @@ export function DiskAnalyzerPage({
     }
   };
 
+  // v0.5.0: One-Click Presets, Dev Artifacts & File Lock Lookup Handlers
+  const handleApplyPresetAndPreview = async (preset: CleanupPreset) => {
+    setPresetBusyId(preset.id);
+    try {
+      const existing = rules.find(
+        (r) =>
+          r.name.trim().toLowerCase() === preset.name.trim().toLowerCase() ||
+          r.targetPath.trim().toLowerCase() === preset.targetPath.trim().toLowerCase() &&
+            r.extensions.join(",") === preset.extensions.join(",")
+      );
+      let rule = existing;
+      if (!rule) {
+        rule = await saveCleanupRule({
+          id: "",
+          name: preset.name,
+          enabled: true,
+          targetPath: preset.targetPath,
+          recursive: preset.recursive,
+          extensions: preset.extensions,
+          minAgeDays: preset.minAgeDays,
+          minSizeBytes: preset.minSizeBytes,
+          useTrash: true,
+          skipLocked: preset.skipLocked,
+          createdAt: 0,
+          updatedAt: 0,
+        });
+        await onRefreshConfig();
+        onNotify("success", "Preset rule created", preset.name);
+      }
+      await handleRunDryRun(rule);
+    } catch (err) {
+      onNotify(
+        "error",
+        `Preset failed: ${preset.name}`,
+        parseAppError(err).message
+      );
+    } finally {
+      setPresetBusyId(null);
+    }
+  };
+
+  const handleBrowseDevRoot = async () => {
+    try {
+      const chosen = await pickDirectory(devRootInput || undefined);
+      if (chosen) setDevRootInput(chosen);
+    } catch (err) {
+      onNotify("error", "Folder picker failed", parseAppError(err).message);
+    }
+  };
+
+  const handleScanDevArtifacts = async () => {
+    const root = devRootInput.trim();
+    if (!root) return;
+    setDevScanning(true);
+    setDevError(null);
+    setSelectedDevPaths(new Set());
+    try {
+      const res = await scanDevArtifacts(root);
+      setDevResult(res);
+    } catch (err) {
+      setDevError(parseAppError(err).message);
+    } finally {
+      setDevScanning(false);
+    }
+  };
+
+  const selectedDevBytes = useMemo(() => {
+    if (!devResult) return 0;
+    return devResult.entries
+      .filter((e) => selectedDevPaths.has(e.path))
+      .reduce((acc, e) => acc + e.sizeBytes, 0);
+  }, [devResult, selectedDevPaths]);
+
+  const handleTrashSelectedDevArtifacts = async () => {
+    if (selectedDevPaths.size === 0) return;
+    setDevTrashBusy(true);
+    let moved = 0;
+    let failed = 0;
+    let firstErr: string | null = null;
+    for (const p of Array.from(selectedDevPaths)) {
+      try {
+        await trashDiskItem(null, p);
+        moved += 1;
+      } catch (err) {
+        failed += 1;
+        if (!firstErr) firstErr = parseAppError(err).message;
+      }
+    }
+    setDevTrashBusy(false);
+    setConfirmDevTrash(false);
+    if (moved > 0) {
+      onNotify(
+        failed > 0 ? "error" : "success",
+        `Moved ${moved} artifact folder(s) to Trash`,
+        failed > 0 ? `${failed} failed: ${firstErr ?? ""}` : undefined
+      );
+      if (devResult) {
+        const remaining = devResult.entries.filter(
+          (e) => !selectedDevPaths.has(e.path)
+        );
+        setDevResult({
+          ...devResult,
+          entries: remaining,
+          totalBytes: remaining.reduce((sum, e) => sum + e.sizeBytes, 0),
+        });
+      }
+      setSelectedDevPaths(new Set());
+    } else if (failed > 0) {
+      onNotify("error", "Could not trash selected artifacts", firstErr ?? undefined);
+    }
+  };
+
+  const handleCheckFileLocks = async (targetPath: string) => {
+    const clean = targetPath.trim();
+    if (!clean) return;
+    setLockBusy(true);
+    setLockError(null);
+    setLockResult(null);
+    try {
+      const res = await findFileLocks(clean);
+      setLockResult(res);
+    } catch (err) {
+      setLockError(parseAppError(err).message);
+    } finally {
+      setLockBusy(false);
+    }
+  };
+
+  const openFileLockLookup = (initialPath: string) => {
+    setLockPath(initialPath);
+    setLockResult(null);
+    setLockError(null);
+    setLockModalOpen(true);
+    if (initialPath.trim()) {
+      void handleCheckFileLocks(initialPath);
+    }
+  };
+
+  const handleBrowseLockPath = async () => {
+    try {
+      const chosen = await pickDirectory(lockPath || undefined);
+      if (chosen) setLockPath(chosen);
+    } catch (err) {
+      onNotify("error", "Picker failed", parseAppError(err).message);
+    }
+  };
+
+  const handleKillLockHolder = async (pid: number, name: string) => {
+    setLockKillingPid(pid);
+    try {
+      const res = await terminateProcess(pid, false);
+      onNotify("success", `${name} (PID ${pid})`, res.message);
+      if (lockPath.trim()) {
+        await handleCheckFileLocks(lockPath);
+      }
+    } catch (err) {
+      onNotify(
+        "error",
+        `Cannot end ${name} (PID ${pid})`,
+        parseAppError(err).message
+      );
+    } finally {
+      setLockKillingPid(null);
+    }
+  };
+
   const isScanning = scanProgress?.state === "running";
   const parentTotalBytes = Math.max(1, subtree?.node.sizeBytes ?? 1);
 
@@ -475,8 +677,18 @@ export function DiskAnalyzerPage({
           </button>
         </div>
 
-        <div className="text-[11px] text-[var(--text-muted)]">
-          Safe deletions move items to the OS Recycle Bin / Trash by default.
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="text-[11px] text-[var(--text-muted)]">
+            Safe deletions move items to the OS Recycle Bin / Trash by default.
+          </span>
+          <button
+            type="button"
+            onClick={() => openFileLockLookup(selectedNode?.path ?? "")}
+            className="h-7 px-2.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-primary)] hover:border-[var(--border-strong)] cursor-pointer shrink-0"
+          >
+            <Lock className="w-3.5 h-3.5 text-accent" />
+            <span>File Lock Lookup</span>
+          </button>
         </div>
       </div>
 
@@ -737,6 +949,14 @@ export function DiskAnalyzerPage({
                       <FolderOpen className="w-3.5 h-3.5" />
                       <span>Reveal</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => openFileLockLookup(selectedNode.path)}
+                      className="h-7 px-2.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Lock className="w-3.5 h-3.5" />
+                      <span>Check Locks</span>
+                    </button>
                     {!isProtectedDiskItem(selectedNode) && (
                       <button
                         type="button"
@@ -858,6 +1078,17 @@ export function DiskAnalyzerPage({
                             <>
                               <button
                                 type="button"
+                                title="Check which processes lock this item"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openFileLockLookup(child.path);
+                                }}
+                                className="w-6 h-6 rounded inline-flex items-center justify-center text-[var(--text-muted)] hover:text-accent hover:bg-[var(--bg-hover)] cursor-pointer"
+                              >
+                                <Lock className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
                                 title="Reveal in File Manager"
                                 onClick={(e) => {
                                   e.stopPropagation();
@@ -906,6 +1137,213 @@ export function DiskAnalyzerPage({
       {/* ================================================================= */}
       {subTab === "cleanup" && (
         <div className="flex flex-col gap-4">
+          {/* One-Click Safe Cleanup Presets */}
+          {presets.length > 0 && (
+            <section className="surface-card rounded-lg p-4 flex flex-col gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                  One-Click Safe Cleanup Presets
+                </h2>
+                <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                  Adds a safe Recycle Bin rule and immediately opens a mandatory Dry-Run Preview.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5">
+                {presets.map((preset) => (
+                  <div
+                    key={preset.id}
+                    className="p-3 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex flex-col justify-between gap-2.5"
+                  >
+                    <div className="flex flex-col gap-1 min-w-0">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                          {preset.name}
+                        </span>
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-muted)] shrink-0">
+                          {preset.category}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[var(--text-muted)] leading-snug">
+                        {preset.description}
+                      </p>
+                      <div className="font-mono-num text-[10px] text-[var(--text-secondary)] truncate" title={preset.targetPath}>
+                        {preset.targetPath}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!preset.exists || presetBusyId === preset.id}
+                      onClick={() => void handleApplyPresetAndPreview(preset)}
+                      className="h-7 px-2.5 rounded text-[11px] font-semibold btn-primary disabled:opacity-45 cursor-pointer inline-flex items-center justify-center gap-1.5"
+                    >
+                      <Sparkles className="w-3 h-3" />
+                      <span>
+                        {!preset.exists
+                          ? "Not Found"
+                          : presetBusyId === preset.id
+                            ? "Previewing..."
+                            : "Add & Preview"}
+                      </span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* Dev Build Artifacts Finder */}
+          <section className="surface-card rounded-lg p-4 flex flex-col gap-3">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                  Dev Build Artifacts Finder
+                </h2>
+                <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                  Scans project trees for regenerable <span className="font-mono-num">node_modules</span>, Rust <span className="font-mono-num">target</span>, <span className="font-mono-num">.next</span>, <span className="font-mono-num">dist</span>, and Python caches.
+                </p>
+              </div>
+              {devResult && devResult.entries.length > 0 && (
+                <button
+                  type="button"
+                  disabled={selectedDevPaths.size === 0 || devTrashBusy}
+                  onClick={() => setConfirmDevTrash(true)}
+                  className="h-8 px-3 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 bg-amber-600 hover:bg-amber-500 text-white disabled:opacity-45 cursor-pointer shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>
+                    Move Selected to Trash ({selectedDevPaths.size} •{" "}
+                    {formatBytes(selectedDevBytes)})
+                  </span>
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={devRootInput}
+                onChange={(e) => setDevRootInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void handleScanDevArtifacts();
+                  }
+                }}
+                placeholder="Select projects root folder (e.g. C:\Users\You\Projects)"
+                className="flex-1 min-w-[220px] h-8 px-2.5 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] font-mono-num text-xs text-[var(--text-primary)] focus-accent"
+              />
+              <button
+                type="button"
+                onClick={() => void handleBrowseDevRoot()}
+                className="h-8 px-3 rounded-md text-xs bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
+              >
+                Browse
+              </button>
+              <button
+                type="button"
+                disabled={devScanning || !devRootInput.trim()}
+                onClick={() => void handleScanDevArtifacts()}
+                className="h-8 px-3.5 rounded-md text-xs font-semibold btn-primary disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+              >
+                <FolderSearch className="w-3.5 h-3.5" />
+                <span>{devScanning ? "Scanning..." : "Scan Dev Artifacts"}</span>
+              </button>
+            </div>
+
+            {devError && (
+              <div className="p-2.5 rounded bg-rose-500/12 border border-rose-500/35 text-rose-500 text-xs">
+                {devError}
+              </div>
+            )}
+
+            {devResult && (
+              <div className="flex flex-col gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+                  <span>
+                    Scanned <strong className="font-mono-num text-[var(--text-primary)]">{devResult.scannedDirs.toLocaleString()}</strong> folders • Found{" "}
+                    <strong className="font-mono-num text-[var(--text-primary)]">{devResult.entries.length}</strong> artifact folders totaling{" "}
+                    <strong className="font-mono-num text-amber-500">{formatBytes(devResult.totalBytes)}</strong>
+                  </span>
+                  {devResult.entries.length > 0 && (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedDevPaths(
+                            new Set(devResult.entries.map((entry) => entry.path))
+                          )
+                        }
+                        className="text-accent hover:underline cursor-pointer"
+                      >
+                        Select All
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedDevPaths(new Set())}
+                        className="text-[var(--text-secondary)] hover:underline cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {devResult.entries.length === 0 ? (
+                  <div className="p-3 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs text-[var(--text-muted)]">
+                    No matching build artifact folders found under this directory.
+                  </div>
+                ) : (
+                  <div className="rounded border border-[var(--border-subtle)] divide-y divide-[var(--border-subtle)] max-h-60 overflow-y-auto">
+                    {devResult.entries.map((entry) => {
+                      const checked = selectedDevPaths.has(entry.path);
+                      return (
+                        <label
+                          key={entry.path}
+                          className="flex items-center justify-between gap-3 px-3 py-2 text-xs hover:bg-[var(--bg-hover)] cursor-pointer"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => {
+                                setSelectedDevPaths((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(entry.path)) next.delete(entry.path);
+                                  else next.add(entry.path);
+                                  return next;
+                                });
+                              }}
+                              className="w-3.5 h-3.5 shrink-0"
+                            />
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/12 border border-amber-500/30 text-amber-500 font-mono-num shrink-0">
+                              {entry.kind}
+                            </span>
+                            <div className="min-w-0">
+                              <div className="font-medium text-[var(--text-primary)] truncate">
+                                {entry.projectName}
+                              </div>
+                              <div className="font-mono-num text-[10px] text-[var(--text-muted)] truncate">
+                                {entry.path}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-3 shrink-0 font-mono-num text-[11px]">
+                            <span className="text-[var(--text-muted)] hidden sm:inline">
+                              {entry.fileCount.toLocaleString()} files
+                            </span>
+                            <span className="text-[var(--text-primary)] font-semibold w-20 text-right">
+                              {formatBytes(entry.sizeBytes)}
+                            </span>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+
           <div className="surface-card rounded-lg p-4 flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-semibold text-[var(--text-primary)]">
@@ -1506,6 +1944,216 @@ export function DiskAnalyzerPage({
                       : `Permanently Delete ${selectedMatchPaths.size}`}
                 </button>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* MODAL: FILE LOCK LOOKUP                                           */}
+      {/* ================================================================= */}
+      {lockModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="file-lock-modal-title"
+        >
+          <div className="w-full max-w-lg rounded-lg surface-card shadow-xl overflow-hidden flex flex-col max-h-[85vh]">
+            <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2">
+                <Lock className="w-4 h-4 text-accent" />
+                <h3
+                  id="file-lock-modal-title"
+                  className="text-sm font-semibold text-[var(--text-primary)]"
+                >
+                  File Lock Lookup
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLockModalOpen(false)}
+                className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 flex flex-col gap-3 text-xs overflow-y-auto">
+              <p className="text-[var(--text-muted)]">
+                Check which running processes hold open handles on a file (uses Windows Restart Manager on Windows).
+              </p>
+
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={lockPath}
+                  onChange={(e) => setLockPath(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void handleCheckFileLocks(lockPath);
+                    }
+                  }}
+                  placeholder="Enter file or folder path..."
+                  className="flex-1 min-w-0 h-8 px-2.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] font-mono-num text-[11px] text-[var(--text-primary)] focus-accent"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleBrowseLockPath()}
+                  className="h-8 px-2.5 rounded text-xs bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer shrink-0"
+                >
+                  Browse
+                </button>
+                <button
+                  type="button"
+                  disabled={lockBusy || !lockPath.trim()}
+                  onClick={() => void handleCheckFileLocks(lockPath)}
+                  className="h-8 px-3 rounded text-xs font-semibold btn-primary disabled:opacity-50 cursor-pointer shrink-0"
+                >
+                  {lockBusy ? "Checking..." : "Check Locks"}
+                </button>
+              </div>
+
+              {lockError && (
+                <div className="p-2.5 rounded bg-rose-500/12 border border-rose-500/35 text-rose-500 text-[11px]">
+                  {lockError}
+                </div>
+              )}
+
+              {lockResult && (
+                <div className="flex flex-col gap-2">
+                  {lockResult.note && (
+                    <div className="text-[11px] text-[var(--text-muted)]">
+                      {lockResult.note}
+                    </div>
+                  )}
+
+                  {lockResult.holders.length === 0 ? (
+                    <div className="p-3 rounded bg-emerald-500/10 border border-emerald-500/25 text-emerald-500 text-[11px]">
+                      No processes are currently locking this file.
+                    </div>
+                  ) : (
+                    <div className="rounded border border-[var(--border-subtle)] divide-y divide-[var(--border-subtle)]">
+                      {lockResult.holders.map((holder) => (
+                        <div
+                          key={`${holder.pid}-${holder.name}`}
+                          className="px-3 py-2.5 flex items-center justify-between gap-3 bg-[var(--bg-elevated)]"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-medium text-[var(--text-primary)] truncate">
+                              {holder.name}{" "}
+                              <span className="font-mono-num text-[var(--text-muted)]">
+                                (PID {holder.pid})
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-[var(--text-muted)] truncate">
+                              {holder.appType}
+                              {holder.serviceName ? ` • Service: ${holder.serviceName}` : ""}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {onInspectProcess && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setLockModalOpen(false);
+                                  onInspectProcess(holder.pid);
+                                }}
+                                className="h-7 px-2.5 rounded text-[11px] font-medium bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-accent hover:border-[var(--accent-primary-border)] cursor-pointer"
+                              >
+                                Inspect
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={lockKillingPid === holder.pid}
+                              onClick={() => void handleKillLockHolder(holder.pid, holder.name)}
+                              className="h-7 px-2.5 rounded text-[11px] font-medium bg-rose-500/15 border border-rose-500/35 text-rose-500 hover:bg-rose-500/25 disabled:opacity-50 cursor-pointer"
+                            >
+                              {lockKillingPid === holder.pid ? "Ending..." : "End Task"}
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="px-4 py-3 border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex justify-end shrink-0">
+              <button
+                type="button"
+                onClick={() => setLockModalOpen(false)}
+                className="h-8 px-3 rounded text-xs font-medium bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* MODAL: CONFIRM TRASH SELECTED DEV ARTIFACTS                       */}
+      {/* ================================================================= */}
+      {confirmDevTrash && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md rounded-lg surface-card shadow-xl overflow-hidden">
+            <div className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Trash2 className="w-4 h-4 text-amber-500" />
+                <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+                  Move Dev Artifacts to Trash
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={devTrashBusy}
+                onClick={() => setConfirmDevTrash(false)}
+                className="text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 flex flex-col gap-2 text-xs text-[var(--text-secondary)]">
+              <p>
+                Move{" "}
+                <strong className="text-[var(--text-primary)] font-mono-num">
+                  {selectedDevPaths.size}
+                </strong>{" "}
+                selected build artifact folder(s) totaling{" "}
+                <strong className="text-[var(--text-primary)] font-mono-num">
+                  {formatBytes(selectedDevBytes)}
+                </strong>{" "}
+                to your OS Recycle Bin / Trash?
+              </p>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                These folders can be regenerated by running your package manager or build tool.
+              </p>
+            </div>
+            <div className="px-4 py-3 border-t border-[var(--border-subtle)] bg-[var(--bg-elevated)] flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={devTrashBusy}
+                onClick={() => setConfirmDevTrash(false)}
+                className="h-8 px-3 rounded text-xs font-medium bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)] cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={devTrashBusy}
+                onClick={() => void handleTrashSelectedDevArtifacts()}
+                className="h-8 px-3.5 rounded text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-white disabled:opacity-50 cursor-pointer"
+              >
+                {devTrashBusy ? "Moving..." : "Move to Trash"}
+              </button>
             </div>
           </div>
         </div>

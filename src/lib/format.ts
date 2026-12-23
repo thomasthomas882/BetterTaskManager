@@ -100,6 +100,17 @@ export function formatTimeShort(timestampMs: number): string {
   });
 }
 
+export function formatDateTimeShort(timestampMs: number): string {
+  const d = new Date(timestampMs);
+  const datePart = d.toLocaleDateString([], { month: "short", day: "numeric" });
+  const timePart = d.toLocaleTimeString([], {
+    hour12: !currentUse24Hour,
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  return `${datePart}, ${timePart}`;
+}
+
 export const SETTABLE_PRIORITIES: ProcessPriority[] = [
   "idle",
   "below_normal",

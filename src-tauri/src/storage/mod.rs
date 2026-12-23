@@ -10,7 +10,8 @@ use uuid::Uuid;
 
 use crate::error::AppError;
 use crate::models::{
-    AlertRule, AppConfig, AppSettings, CleanupRule, MatchMode, PerformanceProfile,
+    AlertMetric, AlertRule, AppConfig, AppSettings, CleanupRule, FocusModeConfig, MatchMode,
+    PerformanceProfile,
 };
 
 const QUALIFIER: &str = "com";
@@ -64,6 +65,17 @@ impl ConfigStore {
         } else {
             settings.theme_preset = settings.theme_preset.trim().to_ascii_lowercase();
         }
+
+        settings.hotkey_show_main = if settings.hotkey_show_main.trim().is_empty() {
+            "Ctrl+Alt+M".to_string()
+        } else {
+            settings.hotkey_show_main.trim().to_string()
+        };
+        settings.hotkey_toggle_hud = if settings.hotkey_toggle_hud.trim().is_empty() {
+            "Ctrl+Alt+H".to_string()
+        } else {
+            settings.hotkey_toggle_hud.trim().to_string()
+        };
 
         sanitize_hex_color(&mut settings.custom_colors.accent_primary);
         sanitize_hex_color(&mut settings.custom_colors.bg_app);
@@ -363,6 +375,14 @@ impl ConfigStore {
                 message: "Alert threshold must be a positive finite number.".to_string(),
             });
         }
+        if matches!(rule.metric, AlertMetric::GpuTempC)
+            && !(1.0..=120.0).contains(&rule.threshold)
+        {
+            return Err(AppError::InvalidInput {
+                message: "GPU temperature alert threshold must be between 1°C and 120°C."
+                    .to_string(),
+            });
+        }
         rule.duration_secs = rule.duration_secs.clamp(0, 3_600);
         rule.cooldown_secs = rule.cooldown_secs.clamp(5, 86_400);
         rule.target_filter = rule
@@ -430,6 +450,50 @@ impl ConfigStore {
             save_atomic(&self.path, &guard)?;
         }
         Ok(removed)
+    }
+
+    // -----------------------------------------------------------------------
+    // Focus Mode Config
+    // -----------------------------------------------------------------------
+
+    pub fn get_focus_mode_config(&self) -> Result<FocusModeConfig, AppError> {
+        let guard = self.config.read().map_err(|_| AppError::StorageError {
+            message: "Configuration lock was poisoned.".to_string(),
+        })?;
+        Ok(guard.focus_mode.clone())
+    }
+
+    pub fn update_focus_mode_config(
+        &self,
+        mut focus: FocusModeConfig,
+    ) -> Result<FocusModeConfig, AppError> {
+        focus.target_power_plan_guid = focus
+            .target_power_plan_guid
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+
+        let mut seen = std::collections::HashSet::new();
+        let mut cleaned: Vec<String> = Vec::new();
+        for raw in &focus.trigger_processes {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let key = trimmed.to_ascii_lowercase();
+            if seen.insert(key) {
+                cleaned.push(trimmed.to_string());
+            }
+        }
+        focus.trigger_processes = cleaned;
+
+        let mut guard = self.config.write().map_err(|_| AppError::StorageError {
+            message: "Configuration lock was poisoned.".to_string(),
+        })?;
+        guard.focus_mode = focus.clone();
+        save_atomic(&self.path, &guard)?;
+        Ok(focus)
     }
 }
 
@@ -890,6 +954,95 @@ mod tests {
         assert_eq!(reloaded.get_alert_rules().unwrap().len(), 1);
         assert!(reloaded.delete_alert_rule(&saved.id).unwrap());
         assert!(reloaded.get_alert_rules().unwrap().is_empty());
+
+        if let Some(parent) = path.parent() {
+            let _ = fs::remove_dir_all(parent);
+        }
+    }
+
+    #[test]
+    fn v04_config_migrates_v05_settings_and_focus_mode() {
+        let path = temp_config_path("v04_migration_v05");
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("create parent");
+        }
+        let v04_json = r#"{
+            "schemaVersion": 1,
+            "settings": {
+                "refreshIntervalMs": 1500,
+                "theme": "dark",
+                "minimizeToTray": true,
+                "hudOpacity": 92
+            },
+            "performanceProfiles": [],
+            "cleanupRules": [],
+            "alertRules": []
+        }"#;
+        fs::write(&path, v04_json).expect("write v04 json");
+
+        let store = ConfigStore::with_path(path.clone()).expect("load v04");
+        let cfg = store.get_config().expect("get config");
+        assert!(!cfg.settings.launch_at_login);
+        assert!(!cfg.settings.start_minimized_to_tray);
+        assert!(cfg.settings.global_hotkeys_enabled);
+        assert_eq!(cfg.settings.hotkey_show_main, "Ctrl+Alt+M");
+        assert_eq!(cfg.settings.hotkey_toggle_hud, "Ctrl+Alt+H");
+        assert!(cfg.settings.check_updates_on_startup);
+        assert!(!cfg.focus_mode.enabled);
+        assert!(!cfg.focus_mode.manual_active);
+        assert!(cfg.focus_mode.pause_alerts_during_focus);
+        assert!(cfg.focus_mode.trigger_processes.is_empty());
+
+        let mut blank_hotkeys = cfg.settings.clone();
+        blank_hotkeys.hotkey_show_main = "   ".to_string();
+        blank_hotkeys.hotkey_toggle_hud = "".to_string();
+        let saved_settings = store.update_settings(blank_hotkeys).unwrap().settings;
+        assert_eq!(saved_settings.hotkey_show_main, "Ctrl+Alt+M");
+        assert_eq!(saved_settings.hotkey_toggle_hud, "Ctrl+Alt+H");
+
+        let saved_focus = store
+            .update_focus_mode_config(FocusModeConfig {
+                enabled: true,
+                manual_active: false,
+                target_power_plan_guid: Some("  8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  ".to_string()),
+                pause_alerts_during_focus: true,
+                trigger_processes: vec![
+                    "eldenring.exe".to_string(),
+                    "ELDENRING.EXE".to_string(),
+                    "   ".to_string(),
+                    "cs2.exe".to_string(),
+                ],
+            })
+            .expect("save focus mode");
+        assert_eq!(
+            saved_focus.target_power_plan_guid.as_deref(),
+            Some("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c")
+        );
+        assert_eq!(
+            saved_focus.trigger_processes,
+            vec!["eldenring.exe".to_string(), "cs2.exe".to_string()]
+        );
+
+        assert!(store
+            .upsert_alert_rule(AlertRule {
+                name: "GPU Overheat Bad".to_string(),
+                metric: AlertMetric::GpuTempC,
+                threshold: 150.0,
+                ..AlertRule::default()
+            })
+            .is_err());
+        let temp_rule = store
+            .upsert_alert_rule(AlertRule {
+                name: "GPU Temp High".to_string(),
+                metric: AlertMetric::GpuTempC,
+                threshold: 82.0,
+                ..AlertRule::default()
+            })
+            .expect("save gpu temp rule");
+        assert_eq!(temp_rule.metric, AlertMetric::GpuTempC);
+
+        let reloaded = ConfigStore::with_path(path.clone()).expect("reload");
+        assert!(reloaded.get_focus_mode_config().unwrap().enabled);
 
         if let Some(parent) = path.parent() {
             let _ = fs::remove_dir_all(parent);

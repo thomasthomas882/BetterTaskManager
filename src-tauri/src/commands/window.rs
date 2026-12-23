@@ -86,3 +86,21 @@ pub async fn set_hud_always_on_top(
     }
     Ok(())
 }
+
+#[tauri::command]
+pub async fn restart_as_admin(app: AppHandle, state: State<'_, AppState>) -> Result<(), AppError> {
+    if crate::platform::is_elevated() {
+        return Ok(());
+    }
+    crate::platform::launch_elevated_self()?;
+    state
+        .allow_exit
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn open_external_url(url: String) -> Result<(), AppError> {
+    crate::platform::open_external_url(&url)
+}

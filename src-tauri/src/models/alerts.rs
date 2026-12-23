@@ -7,6 +7,7 @@ pub enum AlertMetric {
     MemoryPercent,
     GpuUsage,
     GpuVramPercent,
+    GpuTempC,
     DiskVolumePercent,
     ProcessCpu,
     ProcessMemoryMb,

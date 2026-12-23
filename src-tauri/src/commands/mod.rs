@@ -1,9 +1,11 @@
 pub mod alerts;
 pub mod config;
 pub mod disk;
+pub mod power;
 pub mod process;
 pub mod profiles;
 pub mod services;
 pub mod startup;
 pub mod system;
+pub mod tasks;
 pub mod window;

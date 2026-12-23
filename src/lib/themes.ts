@@ -96,6 +96,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
   hudShowGpu: true,
   hudShowNet: true,
   hudShowDisk: false,
+  launchAtLogin: false,
+  startMinimizedToTray: false,
+  globalHotkeysEnabled: true,
+  hotkeyShowMain: "Ctrl+Alt+M",
+  hotkeyToggleHud: "Ctrl+Alt+H",
+  checkUpdatesOnStartup: true,
 };
 
 export const ACCENT_SWATCHES: Array<{ label: string; hex: string }> = [

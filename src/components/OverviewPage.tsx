@@ -124,7 +124,7 @@ export function OverviewPage({
   const cpuBreach = breachFor(["cpu_total"]);
   const memBreach = breachFor(["memory_percent"]);
   const diskBreach = breachFor(["disk_volume_percent"]);
-  const gpuBreach = breachFor(["gpu_usage", "gpu_vram_percent"]);
+  const gpuBreach = breachFor(["gpu_usage", "gpu_vram_percent", "gpu_temp_c"]);
 
   return (
     <div
@@ -548,6 +548,70 @@ export function OverviewPage({
                                 backgroundColor: "var(--accent-gpu)",
                               }}
                             />
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {(gpu.temperatureC != null ||
+                      gpu.fanSpeedPercent != null ||
+                      gpu.coreClockMhz != null ||
+                      gpu.memoryClockMhz != null ||
+                      gpu.powerDrawWatts != null) && (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-1 text-[11px]">
+                        {gpu.temperatureC != null && (
+                          <div className="px-2 py-1.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] flex flex-col">
+                            <span className="text-[9px] uppercase tracking-wider text-[var(--text-muted)]">
+                              Temp
+                            </span>
+                            <span
+                              className={`font-mono-num font-semibold ${
+                                gpu.temperatureC >= 85
+                                  ? "text-rose-500"
+                                  : gpu.temperatureC >= 78
+                                    ? "text-amber-500"
+                                    : "text-[var(--text-primary)]"
+                              }`}
+                            >
+                              {Math.round(gpu.temperatureC)}°C
+                            </span>
+                          </div>
+                        )}
+                        {gpu.fanSpeedPercent != null && (
+                          <div className="px-2 py-1.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] flex flex-col">
+                            <span className="text-[9px] uppercase tracking-wider text-[var(--text-muted)]">
+                              Fan
+                            </span>
+                            <span className="font-mono-num font-semibold text-[var(--text-primary)]">
+                              {Math.round(gpu.fanSpeedPercent)}%
+                            </span>
+                          </div>
+                        )}
+                        {(gpu.coreClockMhz != null || gpu.memoryClockMhz != null) && (
+                          <div className="px-2 py-1.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] flex flex-col">
+                            <span className="text-[9px] uppercase tracking-wider text-[var(--text-muted)]">
+                              Clocks
+                            </span>
+                            <span className="font-mono-num font-semibold text-[var(--text-primary)] truncate">
+                              {gpu.coreClockMhz ?? "—"}
+                              {gpu.memoryClockMhz != null ? ` / ${gpu.memoryClockMhz}` : ""}{" "}
+                              <span className="text-[9px] font-normal text-[var(--text-muted)]">
+                                MHz
+                              </span>
+                            </span>
+                          </div>
+                        )}
+                        {gpu.powerDrawWatts != null && (
+                          <div className="px-2 py-1.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] flex flex-col">
+                            <span className="text-[9px] uppercase tracking-wider text-[var(--text-muted)]">
+                              Power
+                            </span>
+                            <span className="font-mono-num font-semibold text-[var(--text-primary)] truncate">
+                              {gpu.powerDrawWatts.toFixed(0)}W
+                              {gpu.powerLimitWatts != null
+                                ? ` / ${gpu.powerLimitWatts.toFixed(0)}W`
+                                : ""}
+                            </span>
                           </div>
                         )}
                       </div>

@@ -1119,3 +1119,398 @@ pub fn send_desktop_notification(title: &str, body: &str) {
             .spawn();
     }
 }
+
+// ---------------------------------------------------------------------------
+// v0.5.0 Platform Helpers (Unix)
+// ---------------------------------------------------------------------------
+
+pub fn launch_elevated_self() -> Result<(), AppError> {
+    Err(AppError::UnsupportedOperation {
+        message: "One-click UAC elevation is only available on Windows.".to_string(),
+        hint: "On Linux/macOS, restart the app using your desktop polkit/sudo launcher if elevated permissions are needed.".to_string(),
+    })
+}
+
+pub fn open_external_url(url: &str) -> Result<(), AppError> {
+    use std::process::{Command, Stdio};
+
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err(AppError::InvalidInput {
+            message: "Only http:// and https:// URLs can be opened externally.".to_string(),
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    let opener = "open";
+    #[cfg(not(target_os = "macos"))]
+    let opener = "xdg-open";
+
+    Command::new(opener)
+        .arg(trimmed)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|err| AppError::OsError {
+            message: format!("Failed to open browser URL with {opener}: {err}"),
+            code: err.raw_os_error(),
+        })?;
+    Ok(())
+}
+
+pub fn sync_launch_at_login(enabled: bool, minimized: bool) -> Result<(), AppError> {
+    use std::path::PathBuf;
+
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return Ok(());
+    };
+    let exe = std::env::current_exe().map_err(|err| AppError::OsError {
+        message: format!("Cannot resolve current executable path: {err}"),
+        code: err.raw_os_error(),
+    })?;
+    let exe_str = exe.to_string_lossy();
+
+    #[cfg(target_os = "macos")]
+    {
+        let plist_path = home.join("Library/LaunchAgents/com.bettertaskmanager.app.plist");
+        if !enabled {
+            let _ = std::fs::remove_file(&plist_path);
+            return Ok(());
+        }
+        if let Some(parent) = plist_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| AppError::OsError {
+                message: format!("Failed to create LaunchAgents directory: {err}"),
+                code: err.raw_os_error(),
+            })?;
+        }
+        let min_arg = if minimized {
+            "\n    <string>--minimized</string>"
+        } else {
+            ""
+        };
+        let plist = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.bettertaskmanager.app</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{exe_str}</string>{min_arg}
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+</dict>
+</plist>
+"#
+        );
+        std::fs::write(&plist_path, plist).map_err(|err| AppError::OsError {
+            message: format!("Failed to write LaunchAgent plist: {err}"),
+            code: err.raw_os_error(),
+        })?;
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let xdg = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".config"));
+        let desktop_path = xdg.join("autostart/better-task-manager.desktop");
+        if !enabled {
+            let _ = std::fs::remove_file(&desktop_path);
+            return Ok(());
+        }
+        if let Some(parent) = desktop_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| AppError::OsError {
+                message: format!("Failed to create XDG autostart directory: {err}"),
+                code: err.raw_os_error(),
+            })?;
+        }
+        let args = if minimized { " --minimized" } else { "" };
+        let content = format!(
+            "[Desktop Entry]\nType=Application\nName=Better Task Manager\nExec=\"{exe_str}\"{args}\nX-GNOME-Autostart-enabled=true\n"
+        );
+        std::fs::write(&desktop_path, content).map_err(|err| AppError::OsError {
+            message: format!("Failed to write autostart desktop file: {err}"),
+            code: err.raw_os_error(),
+        })?;
+        Ok(())
+    }
+}
+
+pub fn set_process_suspended(
+    pid: u32,
+    suspended: bool,
+) -> Result<crate::models::ProcessActionResult, AppError> {
+    if pid <= 1 || pid == std::process::id() {
+        return Err(AppError::PermissionDenied {
+            message: format!("Cannot suspend or resume protected PID {pid}."),
+            hint: "System init processes and Better Task Manager itself are protected.".to_string(),
+        });
+    }
+
+    let sig = if suspended {
+        libc::SIGSTOP
+    } else {
+        libc::SIGCONT
+    };
+    let rc = unsafe { libc::kill(pid as libc::pid_t, sig) };
+    if rc != 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::EPERM) {
+            return Err(AppError::PermissionDenied {
+                message: format!("Permission denied changing suspend state for PID {pid}."),
+                hint: "Run with elevated privileges to control processes owned by another user."
+                    .to_string(),
+            });
+        }
+        return Err(AppError::OsError {
+            message: format!("Failed to send signal to PID {pid}: {err}"),
+            code: err.raw_os_error(),
+        });
+    }
+
+    Ok(crate::models::ProcessActionResult {
+        pid,
+        action: if suspended { "suspend" } else { "resume" }.to_string(),
+        message: if suspended {
+            format!("Suspended PID {pid} (SIGSTOP).")
+        } else {
+            format!("Resumed PID {pid} (SIGCONT).")
+        },
+        new_priority: None,
+    })
+}
+
+pub fn find_file_locks(path: &str) -> Result<crate::models::FileLockLookupResult, AppError> {
+    use crate::models::{FileLockHolder, FileLockLookupResult};
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput {
+            message: "Path cannot be empty.".to_string(),
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let target = std::fs::canonicalize(trimmed)
+            .unwrap_or_else(|_| std::path::PathBuf::from(trimmed));
+        let target_str = target.to_string_lossy().into_owned();
+        let mut holders: Vec<FileLockHolder> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+
+        if let Ok(proc_rd) = std::fs::read_dir("/proc") {
+            for ent in proc_rd.flatten() {
+                let Ok(pid) = ent.file_name().to_string_lossy().parse::<u32>() else {
+                    continue;
+                };
+                let fd_dir = ent.path().join("fd");
+                let Ok(fds) = std::fs::read_dir(&fd_dir) else {
+                    continue;
+                };
+                let mut matched = false;
+                for fd in fds.flatten() {
+                    if let Ok(link) = std::fs::read_link(fd.path()) {
+                        let ls = link.to_string_lossy();
+                        let clean = ls.strip_suffix(" (deleted)").unwrap_or(&ls);
+                        if clean == target_str || clean.starts_with(&format!("{target_str}/")) {
+                            matched = true;
+                            break;
+                        }
+                    }
+                }
+                if matched && seen.insert(pid) {
+                    let name = std::fs::read_to_string(ent.path().join("comm"))
+                        .map(|s| s.trim().to_string())
+                        .unwrap_or_else(|_| format!("PID {pid}"));
+                    holders.push(FileLockHolder {
+                        pid,
+                        name,
+                        app_type: "Open File".to_string(),
+                        service_name: None,
+                    });
+                }
+            }
+        }
+        return Ok(FileLockLookupResult {
+            path: trimmed.to_string(),
+            supported: true,
+            holders,
+            note: Some("Scanned readable /proc/*/fd descriptors on Linux.".to_string()),
+        });
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(FileLockLookupResult {
+            path: trimmed.to_string(),
+            supported: false,
+            holders: Vec::new(),
+            note: Some("File lock lookup uses Windows Restart Manager (or Linux /proc).".to_string()),
+        })
+    }
+}
+
+pub fn list_power_plans() -> Result<crate::models::PowerPlansSnapshot, AppError> {
+    use crate::models::{FocusModeStatus, PowerPlanInfo, PowerPlansSnapshot};
+
+    let empty_focus = FocusModeStatus {
+        active: false,
+        manual_active: false,
+        matched_process: None,
+        active_power_plan_guid: None,
+        previous_power_plan_guid: None,
+        previous_power_plan_name: None,
+        suppressing_alert_notifications: false,
+    };
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::process::Command;
+        if let Ok(out) = Command::new("powerprofilesctl").arg("get").output() {
+            if out.status.success() {
+                let active = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                let plans = vec![
+                    ("power-saver", "Power Saver"),
+                    ("balanced", "Balanced"),
+                    ("performance", "Performance"),
+                ]
+                .into_iter()
+                .map(|(guid, name)| PowerPlanInfo {
+                    guid: guid.to_string(),
+                    name: name.to_string(),
+                    active: active == guid,
+                })
+                .collect();
+                return Ok(PowerPlansSnapshot {
+                    supported: true,
+                    active_guid: Some(active),
+                    plans,
+                    focus_mode: empty_focus,
+                    note: None,
+                });
+            }
+        }
+    }
+
+    Ok(PowerPlansSnapshot {
+        supported: false,
+        active_guid: None,
+        plans: Vec::new(),
+        focus_mode: empty_focus,
+        note: Some("Windows power plans are managed natively on Windows (or via powerprofilesctl on Linux).".to_string()),
+    })
+}
+
+pub fn set_active_power_plan(guid: &str) -> Result<String, AppError> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::process::Command;
+        let out = Command::new("powerprofilesctl")
+            .args(["set", guid])
+            .output()
+            .map_err(|err| AppError::UnsupportedOperation {
+                message: format!("powerprofilesctl is not available: {err}"),
+                hint: "Power plan switching is supported natively on Windows or Linux with power-profiles-daemon.".to_string(),
+            })?;
+        if !out.status.success() {
+            return Err(AppError::OsError {
+                message: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+                code: out.status.code(),
+            });
+        }
+        return Ok(format!("Switched power profile to '{guid}'."));
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = guid;
+        Err(AppError::UnsupportedOperation {
+            message: "Power plan switching is not supported on this OS.".to_string(),
+            hint: "Use Windows or Linux with powerprofilesctl.".to_string(),
+        })
+    }
+}
+
+pub fn list_scheduled_tasks() -> Result<crate::models::ScheduledTasksSnapshot, AppError> {
+    Ok(crate::models::ScheduledTasksSnapshot {
+        supported: false,
+        is_elevated: is_elevated(),
+        total_count: 0,
+        ready_count: 0,
+        running_count: 0,
+        disabled_count: 0,
+        entries: Vec::new(),
+        note: Some("Scheduled Tasks Manager targets Windows Task Scheduler.".to_string()),
+    })
+}
+
+pub fn set_scheduled_task_enabled(
+    task_path: &str,
+    task_name: &str,
+    enabled: bool,
+) -> Result<crate::models::ScheduledTaskActionResult, AppError> {
+    let _ = (task_path, task_name, enabled);
+    Err(AppError::UnsupportedOperation {
+        message: "Scheduled Tasks management is only supported on Windows.".to_string(),
+        hint: "Use systemd timers or cron on Unix systems.".to_string(),
+    })
+}
+
+pub fn run_scheduled_task_now(
+    task_path: &str,
+    task_name: &str,
+) -> Result<crate::models::ScheduledTaskActionResult, AppError> {
+    let _ = (task_path, task_name);
+    Err(AppError::UnsupportedOperation {
+        message: "Scheduled Tasks management is only supported on Windows.".to_string(),
+        hint: "Use systemd timers or cron on Unix systems.".to_string(),
+    })
+}
+
+#[cfg(target_os = "linux")]
+pub struct LinuxGpuSensors {
+    pub temperature_c: Option<f32>,
+    pub fan_speed_percent: Option<u32>,
+    pub power_draw_watts: Option<f32>,
+}
+
+#[cfg(target_os = "linux")]
+pub fn read_linux_gpu_sensors() -> Option<LinuxGpuSensors> {
+    let drm = std::fs::read_dir("/sys/class/drm").ok()?;
+    for entry in drm.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with("card") || name.contains('-') {
+            continue;
+        }
+        let hwmon_dir = entry.path().join("device/hwmon");
+        let Ok(hwmons) = std::fs::read_dir(hwmon_dir) else {
+            continue;
+        };
+        for hw in hwmons.flatten() {
+            let p = hw.path();
+            let temp = std::fs::read_to_string(p.join("temp1_input"))
+                .ok()
+                .and_then(|s| s.trim().parse::<f32>().ok())
+                .map(|milli| milli / 1000.0);
+            let power = std::fs::read_to_string(p.join("power1_average"))
+                .ok()
+                .and_then(|s| s.trim().parse::<f32>().ok())
+                .map(|micro| micro / 1_000_000.0);
+            let fan = std::fs::read_to_string(p.join("pwm1"))
+                .ok()
+                .and_then(|s| s.trim().parse::<u32>().ok())
+                .map(|v| ((v as f32 / 255.0) * 100.0).round() as u32);
+            if temp.is_some() || power.is_some() || fan.is_some() {
+                return Some(LinuxGpuSensors {
+                    temperature_c: temp,
+                    fan_speed_percent: fan,
+                    power_draw_watts: power,
+                });
+            }
+        }
+    }
+    None
+}

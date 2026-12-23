@@ -7,6 +7,7 @@ import {
   Shield,
   ShieldAlert,
   Sun,
+  Zap,
 } from "lucide-react";
 import type { ActiveTab, HostInfo, SystemOverview, ThemePreference } from "../types/models";
 import { formatUptime } from "../lib/format";
@@ -20,6 +21,8 @@ interface TopBarProps {
   refreshIntervalMs: number;
   theme: ThemePreference;
   miniHudVisible: boolean;
+  focusModeActive?: boolean;
+  onRestartAsAdmin?: () => void;
   onToggleMiniHud: () => void;
   onTogglePause: () => void;
   onRefreshNow: () => void;
@@ -33,6 +36,7 @@ const TAB_TITLES: Record<ActiveTab, string> = {
   ports: "Ports Explorer",
   startup: "Startup Apps",
   services: "Windows Services",
+  tasks: "Scheduled Tasks",
   alerts: "Alerts & Thresholds",
   disk: "Disk Analyzer",
   profiles: "Performance Profiles",
@@ -54,6 +58,8 @@ export function TopBar({
   refreshIntervalMs,
   theme,
   miniHudVisible,
+  focusModeActive = false,
+  onRestartAsAdmin,
   onToggleMiniHud,
   onTogglePause,
   onRefreshNow,
@@ -99,6 +105,16 @@ export function TopBar({
       </div>
 
       <div className="flex items-center gap-2 shrink-0">
+        {focusModeActive && (
+          <span
+            className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-emerald-500/15 text-emerald-500 border border-emerald-500/35 whitespace-nowrap"
+            title="Game / Focus Mode is currently active"
+          >
+            <Zap className="w-3 h-3" />
+            <span>Focus Mode</span>
+          </span>
+        )}
+
         {!isTauri && (
           <span
             className="hidden sm:inline-flex items-center px-2 py-1 rounded text-[11px] font-medium bg-sky-500/12 text-sky-500 border border-sky-500/30 whitespace-nowrap"
@@ -108,27 +124,38 @@ export function TopBar({
           </span>
         )}
 
-        {hostInfo && (
-          <span
-            className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium border whitespace-nowrap ${
-              hostInfo.isElevated
-                ? "bg-emerald-500/12 text-emerald-500 border-emerald-500/30"
-                : "bg-amber-500/12 text-amber-500 border-amber-500/30"
-            }`}
-            title={
-              hostInfo.isElevated
-                ? "Running with elevated privileges; can manage most non-protected processes."
-                : "Running as standard user. Managing elevated services or processes belonging to other users requires Administrator / root elevation."
-            }
-          >
-            {hostInfo.isElevated ? (
-              <Shield className="w-3.5 h-3.5" />
-            ) : (
+        {hostInfo &&
+          (!hostInfo.isElevated && onRestartAsAdmin ? (
+            <button
+              type="button"
+              onClick={onRestartAsAdmin}
+              title="Click to restart Better Task Manager as Administrator (UAC prompt)"
+              className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium border whitespace-nowrap bg-amber-500/12 text-amber-500 border-amber-500/30 hover:bg-amber-500/20 hover:border-amber-500/50 transition-colors cursor-pointer"
+            >
               <ShieldAlert className="w-3.5 h-3.5" />
-            )}
-            <span>{elevatedLabel}</span>
-          </span>
-        )}
+              <span>{elevatedLabel}</span>
+            </button>
+          ) : (
+            <span
+              className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium border whitespace-nowrap ${
+                hostInfo.isElevated
+                  ? "bg-emerald-500/12 text-emerald-500 border-emerald-500/30"
+                  : "bg-amber-500/12 text-amber-500 border-amber-500/30"
+              }`}
+              title={
+                hostInfo.isElevated
+                  ? "Running with elevated privileges; can manage most non-protected processes."
+                  : "Running as standard user."
+              }
+            >
+              {hostInfo.isElevated ? (
+                <Shield className="w-3.5 h-3.5" />
+              ) : (
+                <ShieldAlert className="w-3.5 h-3.5" />
+              )}
+              <span>{elevatedLabel}</span>
+            </span>
+          ))}
 
         <label className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
           <span className="sr-only">Refresh interval</span>

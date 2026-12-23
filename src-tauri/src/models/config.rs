@@ -136,6 +136,7 @@ pub enum StartupTab {
     Ports,
     Startup,
     Services,
+    Tasks,
     Alerts,
     Disk,
     Profiles,
@@ -253,6 +254,14 @@ fn default_hud_opacity() -> u8 {
     94
 }
 
+fn default_hotkey_show_main() -> String {
+    "Ctrl+Alt+M".to_string()
+}
+
+fn default_hotkey_toggle_hud() -> String {
+    "Ctrl+Alt+H".to_string()
+}
+
 fn default_schema_version() -> u32 {
     CURRENT_CONFIG_SCHEMA_VERSION
 }
@@ -318,6 +327,18 @@ pub struct AppSettings {
     pub hud_show_net: bool,
     #[serde(default)]
     pub hud_show_disk: bool,
+    #[serde(default)]
+    pub launch_at_login: bool,
+    #[serde(default)]
+    pub start_minimized_to_tray: bool,
+    #[serde(default = "default_true")]
+    pub global_hotkeys_enabled: bool,
+    #[serde(default = "default_hotkey_show_main")]
+    pub hotkey_show_main: String,
+    #[serde(default = "default_hotkey_toggle_hud")]
+    pub hotkey_toggle_hud: String,
+    #[serde(default = "default_true")]
+    pub check_updates_on_startup: bool,
 }
 
 impl Default for AppSettings {
@@ -353,6 +374,38 @@ impl Default for AppSettings {
             hud_show_gpu: true,
             hud_show_net: true,
             hud_show_disk: false,
+            launch_at_login: false,
+            start_minimized_to_tray: false,
+            global_hotkeys_enabled: true,
+            hotkey_show_main: default_hotkey_show_main(),
+            hotkey_toggle_hud: default_hotkey_toggle_hud(),
+            check_updates_on_startup: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FocusModeConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub manual_active: bool,
+    pub target_power_plan_guid: Option<String>,
+    #[serde(default = "default_true")]
+    pub pause_alerts_during_focus: bool,
+    #[serde(default)]
+    pub trigger_processes: Vec<String>,
+}
+
+impl Default for FocusModeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            manual_active: false,
+            target_power_plan_guid: None,
+            pause_alerts_during_focus: true,
+            trigger_processes: Vec::new(),
         }
     }
 }
@@ -367,6 +420,8 @@ pub struct AppConfig {
     pub cleanup_rules: Vec<CleanupRule>,
     #[serde(default)]
     pub alert_rules: Vec<AlertRule>,
+    #[serde(default)]
+    pub focus_mode: FocusModeConfig,
 }
 
 impl Default for AppConfig {
@@ -377,6 +432,7 @@ impl Default for AppConfig {
             performance_profiles: Vec::new(),
             cleanup_rules: Vec::new(),
             alert_rules: Vec::new(),
+            focus_mode: FocusModeConfig::default(),
         }
     }
 }
