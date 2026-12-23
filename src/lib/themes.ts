@@ -99,7 +99,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   launchAtLogin: false,
   startMinimizedToTray: false,
   globalHotkeysEnabled: true,
-  hotkeyShowMain: "Ctrl+Alt+M",
+  hotkeyShowMain: "Ctrl+Alt+B",
   hotkeyToggleHud: "Ctrl+Alt+H",
   checkUpdatesOnStartup: true,
 };

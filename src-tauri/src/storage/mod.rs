@@ -67,7 +67,7 @@ impl ConfigStore {
         }
 
         settings.hotkey_show_main = if settings.hotkey_show_main.trim().is_empty() {
-            "Ctrl+Alt+M".to_string()
+            "Ctrl+Alt+B".to_string()
         } else {
             settings.hotkey_show_main.trim().to_string()
         };
@@ -985,7 +985,7 @@ mod tests {
         assert!(!cfg.settings.launch_at_login);
         assert!(!cfg.settings.start_minimized_to_tray);
         assert!(cfg.settings.global_hotkeys_enabled);
-        assert_eq!(cfg.settings.hotkey_show_main, "Ctrl+Alt+M");
+        assert_eq!(cfg.settings.hotkey_show_main, "Ctrl+Alt+B");
         assert_eq!(cfg.settings.hotkey_toggle_hud, "Ctrl+Alt+H");
         assert!(cfg.settings.check_updates_on_startup);
         assert!(!cfg.focus_mode.enabled);
@@ -997,7 +997,7 @@ mod tests {
         blank_hotkeys.hotkey_show_main = "   ".to_string();
         blank_hotkeys.hotkey_toggle_hud = "".to_string();
         let saved_settings = store.update_settings(blank_hotkeys).unwrap().settings;
-        assert_eq!(saved_settings.hotkey_show_main, "Ctrl+Alt+M");
+        assert_eq!(saved_settings.hotkey_show_main, "Ctrl+Alt+B");
         assert_eq!(saved_settings.hotkey_toggle_hud, "Ctrl+Alt+H");
 
         let saved_focus = store

@@ -558,9 +558,9 @@ export function OverviewPage({
                       gpu.coreClockMhz != null ||
                       gpu.memoryClockMhz != null ||
                       gpu.powerDrawWatts != null) && (
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-1 text-[11px]">
+                      <div className="flex flex-wrap gap-1.5 pt-1 text-[11px]">
                         {gpu.temperatureC != null && (
-                          <div className="px-2 py-1.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] flex flex-col">
+                          <div className="flex-1 min-w-fit px-2.5 py-1.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] flex flex-col whitespace-nowrap">
                             <span className="text-[9px] uppercase tracking-wider text-[var(--text-muted)]">
                               Temp
                             </span>
@@ -578,7 +578,7 @@ export function OverviewPage({
                           </div>
                         )}
                         {gpu.fanSpeedPercent != null && (
-                          <div className="px-2 py-1.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] flex flex-col">
+                          <div className="flex-1 min-w-fit px-2.5 py-1.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] flex flex-col whitespace-nowrap">
                             <span className="text-[9px] uppercase tracking-wider text-[var(--text-muted)]">
                               Fan
                             </span>
@@ -588,11 +588,11 @@ export function OverviewPage({
                           </div>
                         )}
                         {(gpu.coreClockMhz != null || gpu.memoryClockMhz != null) && (
-                          <div className="px-2 py-1.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] flex flex-col">
+                          <div className="flex-1 min-w-fit px-2.5 py-1.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] flex flex-col whitespace-nowrap">
                             <span className="text-[9px] uppercase tracking-wider text-[var(--text-muted)]">
                               Clocks
                             </span>
-                            <span className="font-mono-num font-semibold text-[var(--text-primary)] truncate">
+                            <span className="font-mono-num font-semibold text-[var(--text-primary)]">
                               {gpu.coreClockMhz ?? "—"}
                               {gpu.memoryClockMhz != null ? ` / ${gpu.memoryClockMhz}` : ""}{" "}
                               <span className="text-[9px] font-normal text-[var(--text-muted)]">
@@ -602,11 +602,11 @@ export function OverviewPage({
                           </div>
                         )}
                         {gpu.powerDrawWatts != null && (
-                          <div className="px-2 py-1.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] flex flex-col">
+                          <div className="flex-1 min-w-fit px-2.5 py-1.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] flex flex-col whitespace-nowrap">
                             <span className="text-[9px] uppercase tracking-wider text-[var(--text-muted)]">
                               Power
                             </span>
-                            <span className="font-mono-num font-semibold text-[var(--text-primary)] truncate">
+                            <span className="font-mono-num font-semibold text-[var(--text-primary)]">
                               {gpu.powerDrawWatts.toFixed(0)}W
                               {gpu.powerLimitWatts != null
                                 ? ` / ${gpu.powerLimitWatts.toFixed(0)}W`

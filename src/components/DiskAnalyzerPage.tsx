@@ -1148,15 +1148,18 @@ export function DiskAnalyzerPage({
                   Adds a safe Recycle Bin rule and immediately opens a mandatory Dry-Run Preview.
                 </p>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-2.5">
                 {presets.map((preset) => (
                   <div
                     key={preset.id}
-                    className="p-3 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex flex-col justify-between gap-2.5"
+                    className="p-3 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex flex-col justify-between gap-2.5 min-w-0 overflow-hidden"
                   >
                     <div className="flex flex-col gap-1 min-w-0">
-                      <div className="flex items-center justify-between gap-1.5">
-                        <span className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                      <div className="flex items-center justify-between gap-1.5 min-w-0">
+                        <span
+                          className="text-xs font-semibold text-[var(--text-primary)] truncate"
+                          title={preset.name}
+                        >
                           {preset.name}
                         </span>
                         <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-muted)] shrink-0">

@@ -255,7 +255,7 @@ fn default_hud_opacity() -> u8 {
 }
 
 fn default_hotkey_show_main() -> String {
-    "Ctrl+Alt+M".to_string()
+    "Ctrl+Alt+B".to_string()
 }
 
 fn default_hotkey_toggle_hud() -> String {

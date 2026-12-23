@@ -16,7 +16,7 @@ View changelog and past builds on **[All Releases & Release Notes](https://githu
 
 ---
 
-## Features (`v0.5.0`)
+## Features (`v0.5.1`)
 
 ### 1. Live Process & System Monitor
 - **System Overview:** Real-time telemetry and interactive SVG charts for CPU (overall + per-logical-core bars), Memory (RAM & Swap), Disk I/O & mounted volume capacities, per-interface Network throughput, GPU utilization, dedicated VRAM, and **hardware sensors** (temperature, fan %, core/memory clocks, and power draw/limit via NVML on Windows or Linux sysfs hwmon), plus clickable Top CPU / Memory consumers.
@@ -38,7 +38,7 @@ View changelog and past builds on **[All Releases & Release Notes](https://githu
 - Persistent alert rules for CPU, RAM, GPU usage, VRAM, **GPU temperature (`°C`)**, disk usage, and per-process CPU/memory with sustained-duration, cooldown, and recovery gating, sidebar unread badge, **System Overview** card breach highlights, in-app toasts, and OS desktop notifications.
 
 ### 7. System Tray, Mini HUD Overlay & Global Hotkeys
-- Background system tray icon with menu (`Show`, `Toggle Mini HUD`, `Quit`), live tooltip metrics (including GPU temp), optional **Launch at Windows Login** / **Start Minimized to Tray** (`--minimized`) / minimize-to-tray on close, **Global Hotkeys** (`Ctrl+Alt+M` to focus main window, `Ctrl+Alt+H` to toggle Mini HUD), and a frameless draggable Mini HUD overlay showing live CPU/RAM/GPU/Temp/Net/Disk synced across windows.
+- Background system tray icon with menu (`Show`, `Toggle Mini HUD`, `Quit`), live tooltip metrics (including GPU temp), optional **Launch at Windows Login** / **Start Minimized to Tray** (`--minimized`) / minimize-to-tray on close, **Global Hotkeys** (`Ctrl+Alt+B` to focus main window, `Ctrl+Alt+H` to toggle Mini HUD), and a frameless draggable Mini HUD overlay showing live CPU/RAM/GPU/Temp/Net/Disk synced across windows.
 
 ### 8. Automated Performance Profiles & Power / Focus Mode
 - Create, edit, enable/disable, and delete rules matching processes by **Exact Name**, **Contains (Substring)**, or **Regular Expression** (with live running-process preview).

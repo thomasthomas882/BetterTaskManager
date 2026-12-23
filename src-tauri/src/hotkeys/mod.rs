@@ -133,13 +133,13 @@ impl HotkeyManager {
         Self {
             desired: Arc::new(Mutex::new(HotkeyDesired {
                 enabled: true,
-                show_main: "Ctrl+Alt+M".to_string(),
+                show_main: "Ctrl+Alt+B".to_string(),
                 toggle_hud: "Ctrl+Alt+H".to_string(),
             })),
             status: Arc::new(Mutex::new(HotkeyStatus {
                 supported,
                 enabled: true,
-                show_main: "Ctrl+Alt+M".to_string(),
+                show_main: "Ctrl+Alt+B".to_string(),
                 toggle_hud: "Ctrl+Alt+H".to_string(),
                 show_main_active: false,
                 toggle_hud_active: false,
@@ -155,7 +155,7 @@ impl HotkeyManager {
         self.status.lock().map(|s| s.clone()).unwrap_or(HotkeyStatus {
             supported: cfg!(target_os = "windows"),
             enabled: false,
-            show_main: "Ctrl+Alt+M".to_string(),
+            show_main: "Ctrl+Alt+B".to_string(),
             toggle_hud: "Ctrl+Alt+H".to_string(),
             show_main_active: false,
             toggle_hud_active: false,
@@ -304,7 +304,7 @@ mod win {
 
         let cfg = desired.lock().map(|d| d.clone()).unwrap_or(HotkeyDesired {
             enabled: false,
-            show_main: "Ctrl+Alt+M".to_string(),
+            show_main: "Ctrl+Alt+B".to_string(),
             toggle_hud: "Ctrl+Alt+H".to_string(),
         });
 

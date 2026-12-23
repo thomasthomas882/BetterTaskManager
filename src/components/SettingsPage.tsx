@@ -1619,7 +1619,7 @@ export function SettingsPage({
                     type="text"
                     value={hotkeyMainDraft}
                     onChange={(e) => setHotkeyMainDraft(e.target.value)}
-                    placeholder="Ctrl+Alt+M"
+                    placeholder="Ctrl+Alt+B"
                     className="flex-1 min-w-0 h-8 px-2.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] font-mono-num text-[var(--text-primary)] focus-accent"
                   />
                   <button
@@ -1631,7 +1631,7 @@ export function SettingsPage({
                   </button>
                 </div>
                 <div className="flex flex-wrap gap-1.5 text-[10px]">
-                  {["Ctrl+Alt+M", "Ctrl+Shift+Esc", "Ctrl+Alt+T"].map((preset) => (
+                  {["Ctrl+Alt+B", "Ctrl+Alt+T", "Ctrl+Shift+M"].map((preset) => (
                     <button
                       key={preset}
                       type="button"
