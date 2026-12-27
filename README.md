@@ -19,6 +19,9 @@
     <img src="https://img.shields.io/github/actions/workflow/status/thomasthomas882/BetterTaskManager/build-windows.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=Windows%20Build&labelColor=141923" alt="Windows Build Status" />
   </a>
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0284c7?style=for-the-badge&labelColor=141923" alt="Platform: Windows 10 / 11 x64" />
+  <a href="LICENSE">
+    <img src="https://img.shields.io/github/license/thomasthomas882/BetterTaskManager?style=for-the-badge&label=License&color=6366f1&labelColor=141923" alt="License: MIT" />
+  </a>
 </p>
 
 <p align="center">
@@ -264,6 +267,7 @@ npm run tauri build
 <p align="center">
   <sub>
     Built with <b>Tauri v2</b>, <b>Rust</b> &amp; <b>React</b> &nbsp;·&nbsp;
+    <a href="LICENSE">MIT License</a> &nbsp;·&nbsp;
     <a href="https://github.com/thomasthomas882/BetterTaskManager/releases/latest">Download Latest</a> &nbsp;·&nbsp;
     <a href="#top">Back to Top ↑</a>
   </sub>
